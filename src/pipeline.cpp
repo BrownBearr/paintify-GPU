@@ -109,6 +109,7 @@ void Pipeline::shutdown() {
                      m_lumaPrevTex, m_lumaCurTex, m_flowTex, m_flowTmpTex,
                      m_toothTex, m_finalTex, m_postTmpTex, m_snapTex, m_flatTex};
     glDeleteTextures(23, texs);
+    glDeleteTextures(2, m_srcRefTex);
     if (m_canvasFbo) glDeleteFramebuffers(1, &m_canvasFbo);
     if (m_srcFbo) glDeleteFramebuffers(1, &m_srcFbo);
     if (m_finalFbo) glDeleteFramebuffers(1, &m_finalFbo);
@@ -173,6 +174,7 @@ void Pipeline::resize(int w, int h) {
                          m_lumaPrevTex, m_lumaCurTex, m_flowTex, m_flowTmpTex,
                          m_toothTex, m_finalTex, m_postTmpTex, m_snapTex, m_flatTex};
         glDeleteTextures(22, texs);
+        glDeleteTextures(2, m_srcRefTex);
     }
     if (m_canvasFbo) glDeleteFramebuffers(1, &m_canvasFbo);
     if (m_srcFbo) glDeleteFramebuffers(1, &m_srcFbo);
@@ -208,6 +210,8 @@ void Pipeline::resize(int w, int h) {
     m_canvasTex     = glu::createTexture2D(w, h, GL_RGBA16F);
     m_heightTex     = glu::createTexture2D(w, h, GL_R16F);
     m_prevSrcTex    = glu::createTexture2D(w, h, GL_RGBA8);
+    m_srcRefTex[0]  = glu::createTexture2D(w, h, GL_RGBA16F);
+    m_srcRefTex[1]  = glu::createTexture2D(w, h, GL_RGBA16F);
     m_prevCanvasTex = glu::createTexture2D(w, h, GL_RGBA16F);
     m_underTex      = glu::createTexture2D(w, h, GL_RGBA16F);
     // brushkit style stages. The output image is separate from the canvas so
@@ -222,6 +226,7 @@ void Pipeline::resize(int w, int h) {
     m_flatValid = false;
 
     m_havePrev = false;
+    m_srcRefValid = false;
     m_underValid = false;
     m_flowValid = false;
 
@@ -802,9 +807,16 @@ void Pipeline::layUnderpaint(TuningParams& p, const RenderConfig& cfg,
         glUniform1f(m_canvasProg.uniform("uFreshPaint"), std::clamp(cfg.freshPaint, 0.f, 1.f));
         glBindImageTexture(0, m_canvasTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
         glBindTextureUnit(UNIT_B, m_srcTex);
-        glBindTextureUnit(UNIT_C, m_prevSrcTex);
+        // Compare against the source the paint was last painted from, not the
+        // previous frame: under slow motion every frame-to-frame change stays
+        // below the threshold, so the paint froze while the picture drifted out
+        // from under it. The reference only moves where a pixel repaints.
+        glBindTextureUnit(UNIT_C, m_srcRefValid ? m_srcRefTex[m_srcRefIdx] : m_prevSrcTex);
         glBindImageTexture(1, m_diffTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
+        glBindImageTexture(2, m_srcRefTex[1 - m_srcRefIdx], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
         glDispatchCompute(gxi, gyi, 1);
+        m_srcRefIdx = 1 - m_srcRefIdx;
+        m_srcRefValid = true;
 
         if (m_logFlow) {
             // What the cells are actually gated on. seeds.comp skips a cell
@@ -1110,6 +1122,9 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
 
     const uint32_t gxi = divUp(uint32_t(m_w), 16), gyi = divUp(uint32_t(m_h), 16);
     const bool useTemporal = temporal && m_havePrev && p.frameDiffThreshold > 0.f;
+    // A full repaint paints from this frame's source; the temporal reference
+    // restarts from it (via m_prevSrcTex) on the next temporal frame.
+    if (!useTemporal) m_srcRefValid = false;
 
     // Last frame's exact stroke counts, collected before this frame's chunks
     // start overwriting the stats buffer.

@@ -319,6 +319,47 @@ back into later layers through the canvas. Run-to-run stroke counts move by
 about 0.3%. Making that deterministic would need a prefix-sum compaction instead
 of atomics.
 
+## Temporal repaint corrects, it does not rebuild
+
+Three rules in steady-strokes mode (`frameDiffThreshold > 0`), all off for
+stills, so a still is still the web port's output.
+
+- **The coarsest layer must pass the error test in temporal frames**
+  (`seeds.comp`). A temporal frame starts from last frame's finished
+  painting, not bare canvas, so "the coarsest layer always paints" no longer
+  has a reason. Forced, it buried every changed cell under an opaque coarse
+  stroke and the finer layers rebuilt the detail in a slightly different place
+  each frame. Held to the test, a changed cell only gets paint where the
+  carried paint no longer matches this frame's reference.
+- **Stroke anchors are fixed per cell** (`seeds.comp`). Temporal error is
+  measured against a canvas that already matches the picture, so the cell's
+  error argmax is the peak of a flat noise field and moves every frame, and
+  with it the stroke, its trace, its tile variant and its angle jitter (all
+  hashed from the anchor). A hashed point inside the cell repaints the same
+  mark.
+- **Change is measured against the source the paint was made from**
+  (`canvas.comp` pass 2, `m_srcRefTex`), not the previous frame. A pixel's
+  reference only moves when it repaints, so slow motion accumulates until it
+  crosses the threshold instead of slipping under it frame after frame.
+  `m_prevSrcTex` stays the true previous frame, because the flow needs it.
+
+Measured at 640x360, 30 fps, classic brush, threshold 12, against the previous
+renderer. "Still" is pixels whose source changed by under 3/255 (eroded),
+"moving" is over 10/255 (dilated); a pixel "changes" when its painted value
+moves by over 6/255 between frames.
+
+| | River (water sparkle everywhere) | | Train (locked-off, one object moves) | |
+|---|---|---|---|---|
+| | before | after | before | after |
+| still pixels changing per frame | 82% | 1.7% | 3.8% | 0.04% |
+| moving pixels changing per frame | 94% | 18% | 74% | 11% |
+| median frames a mark holds | 1 | 3 | 1 | 13 |
+| colour error vs source (8x8 blocks) | 0.051 | 0.042 | 0.042 | 0.034 |
+
+The trade-off: on footage that moves everywhere, corrections land in the finer
+layers, so over the first second or so broad coarse strokes give way to finer
+broken colour, which then holds.
+
 ## Jobs and the GUI (`src/jobs.cpp`, `src/filedialog.cpp`)
 
 The video, batch and frame-sequence pipelines live in `jobs.cpp`, not in

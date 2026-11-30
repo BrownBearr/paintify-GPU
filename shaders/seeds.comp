@@ -80,9 +80,36 @@ bool place(ivec2 cell, out uint cellIdx, out ivec2 sp, out uint layer, out uint 
 
     // worker.js: `if (meanErr <= effectiveThreshold && !isFirstLayer) continue`
     // -- the coarsest layer always paints, so the canvas starts covered.
-    if (c.meanErr <= THRESHOLD && FIRST_LAYER < 0.5) return false;
+    //
+    // Temporal frames start from last frame's finished painting, not a bare
+    // canvas, so the coarsest layer has to earn its strokes like the others.
+    // Forcing it repainted every changed cell with an opaque coarse stroke,
+    // which buried the cell's detail; the finer layers then rebuilt it in a
+    // slightly different place each frame. On footage with fine motion
+    // everywhere (water, foliage) that rebuilt the whole painting every frame.
+    // Held to the error test, a changed cell is only repainted where the
+    // carried paint no longer matches this frame's reference: paint is
+    // corrected, not rebuilt.
+    if (c.meanErr <= THRESHOLD && (FIRST_LAYER < 0.5 || uTemporal != 0)) return false;
 
     sp = ivec2(int(c.best & 0xffffu), int(c.best >> 16));
+    // Video: anchor each cell's stroke at a fixed, hashed point in the cell
+    // instead of its error argmax. In temporal mode the error is measured
+    // against the carried canvas, which already matches the picture almost
+    // everywhere, so the argmax is the peak of a flat noise field and lands
+    // somewhere new every frame. Every repainted stroke then moved, retraced
+    // and re-rolled its tile and angle jitter (all hashed from `sp`), which
+    // measured as 83-94% of pixels changing on every frame of a clip whose
+    // source changed by 18%. A fixed anchor repaints the same mark with this
+    // frame's colour, so a cell that is repainted but barely changed looks the
+    // same. Stills keep Hertzmann's argmax placement (FRAME_DIFF is 0).
+    if (FRAME_DIFF > 0.0) {
+        ivec2 c0 = cell * grid;
+        ivec2 c1 = min(c0 + grid, size);
+        uint h = hashU(cellIdx * 0x9e3779b9u ^ (layer + 1u) * 0x85ebca6bu);
+        vec2 j = vec2(hash01(h), hash01(h ^ 0x68bc21ebu));
+        sp = min(c0 + ivec2(j * vec2(c1 - c0)), c1 - 1);
+    }
     sp = clamp(sp, ivec2(0), size - 1);
 
     // Temporal coherence: a cell whose source barely moved keeps last frame's

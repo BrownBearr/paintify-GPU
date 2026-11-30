@@ -15,7 +15,7 @@ layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(binding = 0) uniform sampler2D uIn;        // pass 0: blurred source
 layout(binding = 1) uniform sampler2D uSrc;       // pass 2: current source
-layout(binding = 2) uniform sampler2D uPrevSrc;   // pass 2: previous source
+layout(binding = 2) uniform sampler2D uPrevSrc;   // pass 2: temporal reference (source last painted from)
 // Units 3 and 4 are already spoken for pipeline-wide (the temporal difference
 // map and the brush atlas), so the flow pair continues past them rather than
 // reusing numbers that mean something else in every other stage.
@@ -23,6 +23,7 @@ layout(binding = 5) uniform sampler2D uFlow;       // backward flow, quarter res
 layout(binding = 6) uniform sampler2D uPrevCanvas; // pass 3: last frame's paint
 layout(rgba16f, binding = 0) uniform writeonly image2D uCanvas;
 layout(r16f, binding = 1) uniform writeonly image2D uDiff;
+layout(rgba16f, binding = 2) uniform writeonly image2D uRefOut; // pass 2: next reference
 
 uniform int  uPass;   // 0 = copy blurred source, 1 = flat fill, 2 = source diff,
                       // 3 = advect the previous canvas along the flow
@@ -189,5 +190,10 @@ void main() {
             }
         }
         imageStore(uDiff, px, vec4(diff, 0.0, 0.0, 0.0));
+        // The reference follows the source only where this frame repaints;
+        // elsewhere it keeps (with flow, carries along) the colour the paint
+        // was made from, so slow drift accumulates until it is repainted.
+        vec3 cur = texelFetch(uSrc, px, 0).rgb;
+        imageStore(uRefOut, px, vec4(diff >= FRAME_DIFF ? cur : prev, 1.0));
     }
 }

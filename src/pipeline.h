@@ -77,7 +77,7 @@ public:
     uint64_t renderCount() const { return m_renderCount; }
 
     // Forget the previous frame -- call when the subject changes.
-    void resetTemporal() { m_havePrev = false; }
+    void resetTemporal() { m_havePrev = false; m_srcRefValid = false; }
 
     // Reads the canvas back as RGBA8, top-row-first.
     std::vector<unsigned char> readCanvas() const;
@@ -244,6 +244,13 @@ private:
     bool m_flowValid = false;
     GLuint m_canvasTex = 0, m_heightTex = 0, m_canvasFbo = 0, m_srcFbo = 0;
     GLuint m_prevSrcTex = 0, m_prevCanvasTex = 0, m_underTex = 0;
+    // Temporal reference: per pixel, the source colour the carried paint was
+    // last painted from. Ping-ponged; canvas.comp pass 2 reads one, writes the
+    // other. Invalid until the first temporal frame, which falls back to the
+    // previous source.
+    GLuint m_srcRefTex[2] = {0, 0};
+    int m_srcRefIdx = 0;
+    bool m_srcRefValid = false;
     bool m_underValid = false;
     GLuint m_brushTex = 0;
 
