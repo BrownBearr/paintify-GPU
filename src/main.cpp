@@ -1440,14 +1440,51 @@ int main(int argc, char** argv) {
             brushDefFor = guiStyle;
         }
 
+        // Every per-stroke random spread, in one place. Stroke variety (mark
+        // brushes) is the main dial; these are the detailed ones.
+        auto drawVariation = [&]() {
+            if (!ui::Disclosure("Variation##brush")) return;
+            ui::GroupLabel("Shape");
+            sf("Size", &params.sizeJitter, 0.f, 0.6f, "%.2f", &kDefP.sizeJitter,
+               "Random brush size per stroke.");
+            sf("Angle", &params.angleJitter, 0.f, 45.f, "%.0f", &kDefP.angleJitter,
+               "Random turn per stroke.", "\xC2\xB0");
+            ui::GroupLabel("Colour");
+            sf("Hue##jitter", &params.jitterHue, 0.f, 0.3f, "%.2f", &kDefP.jitterHue);
+            sf("Saturation##jitter", &params.jitterSat, 0.f, 0.5f, "%.2f", &kDefP.jitterSat);
+            sf("Brightness##jitter", &params.jitterVal, 0.f, 0.5f, "%.2f", &kDefP.jitterVal);
+            sf("Opacity##jitter", &params.opacityJitter, 0.f, 0.6f, "%.2f",
+               &kDefP.opacityJitter);
+            ui::GroupLabel("Broken colour");
+            lf("Lightness##broken", &s.labJitterL, 0.f, 20.f, "%.1f", &kDefS.labJitterL,
+               "Neighbouring strokes split lighter and darker.");
+            lf("Hue##broken", &s.labJitterAB, 0.f, 20.f, "%.1f", &kDefS.labJitterAB,
+               "Neighbouring strokes split in hue.");
+        };
+
         // ── A. Brush ────────────────────────────────────────────────
         if (ui::Section("Brush", true, true)) {
+            // Brushes come in three kinds; the list shows them under headers.
+            auto brushGroup = [&](int i) {
+                if (i <= 0) return 0;
+                const std::string era = sl[size_t(i)].era;
+                return era == "Mark library" ? 2 : era == "Stamp brushes" ? 3 : 1;
+            };
             if (ui::BeginSelect("Brush##picker", sl[size_t(guiStyle)].name, 0.f, ui::px(ui::M.pickerMaxH))) {
+                static const char* kGroupNames[] = {"", "Art history", "Mark library",
+                                                    "Stamp brushes"};
+                int lastGroup = 0;
                 for (int i = 0; i < int(sl.size()); ++i) {
+                    const int g = brushGroup(i);
+                    if (g != lastGroup) {
+                        ui::GroupLabel(kGroupNames[g]);
+                        lastGroup = g;
+                    }
                     char sub[160];
                     if (i == 0) snprintf(sub, sizeof(sub), "Original tile brush");
-                    else snprintf(sub, sizeof(sub), "%s  \xC2\xB7  %s", sl[size_t(i)].era,
-                                  sl[size_t(i)].years);
+                    else if (g == 1) snprintf(sub, sizeof(sub), "%s  \xC2\xB7  %s",
+                                              sl[size_t(i)].era, sl[size_t(i)].years);
+                    else snprintf(sub, sizeof(sub), "%s", sl[size_t(i)].artists);
                     if (ui::SelectItem(sl[size_t(i)].name, i == guiStyle, sub)) {
                         auto choose = [&, i]() {
                             guiStyle = i;
@@ -1461,10 +1498,13 @@ int main(int argc, char** argv) {
             }
             ui::Tooltip("The shape and texture of each mark. Changing it resets only the "
                         "Brush section.");
-            if (guiStyle > 0)
+            if (brushGroup(guiStyle) == 1)
                 ui::Caption("Inspired by %s, %s. Sets the mark only; colour, strokes and "
                             "finish keep their values.",
                             sl[size_t(guiStyle)].era, sl[size_t(guiStyle)].artists);
+            else if (guiStyle > 0)
+                ui::Caption("%s Sets the mark only; colour, strokes and finish keep their "
+                            "values.", sl[size_t(guiStyle)].summary);
             else
                 ui::Caption("Original tile brush. Tune its texture below.");
             if (customLookActive)
@@ -1526,7 +1566,7 @@ int main(int argc, char** argv) {
                 sf("Paint load", &s.load, 0.1f, 1.f, "%.2f", &brushDef.load,
                    "Less paint gives broken, dry strokes.");
                 sf("Paint thickness", &s.impasto, 0.f, 2.f, "%.2f", &brushDef.impasto,
-                   "Raised paint height, lit by Brush relief in Ground & finish.");
+                   "How much paint stands up off the canvas. Ground & finish lights it.");
 
                 // ── Mark library: what kind of mark, not how it is tuned ──
                 {
@@ -1554,8 +1594,8 @@ int main(int argc, char** argv) {
                     };
                     ui::GroupLabel("Mark");
                     markPicker("Mark##kind", &s.mark, false, "Bristle");
-                    ui::Tooltip("How paint is laid inside each stroke. Each mark is its own "
-                                "procedural generator.");
+                        ui::Tooltip("How paint is laid inside each stroke. The Brush above picks "
+                                "a starting point; change the mark here to edit it.");
                     markPicker("Mixed with##alt", &s.markAlt, true, "Nothing");
                     ui::BeginDisabledWhy(s.markAlt < 0.f, "Choose a second mark first.");
                     sf("Mix amount", &s.markAltMix, 0.f, 1.f, "%.2f", &brushDef.markAltMix,
@@ -1583,48 +1623,73 @@ int main(int argc, char** argv) {
                            "Rake: tine count. Sponge: pore size. Stipple: dab spacing. "
                            "Wash: rim width.");
                     if (uses(8)) {
-                        ui::GroupLabel("Stamp images");
                         static const char* kFam[] = {"Oil flat", "Filbert", "Dry brush",
-                                                     "Watercolour splash", "Oil pastel", "Comma",
-                                                     "Gouache", "Hair / fan", "Scanned strokes",
-                                                     "Scanned dabs", "Scanned splats"};
-                        int mask = int(std::lround(s.stampMask));
-                        for (int f = 0; f < 11; ++f) {
-                            bool on = (mask >> f) & 1;
-                            char lbl[48];
-                            snprintf(lbl, sizeof(lbl), "%s##stamp%d", kFam[f], f);
-                            if (ui::Toggle(lbl, &on)) {
-                                mask = on ? (mask | (1 << f)) : (mask & ~(1 << f));
-                                s.stampMask = float(mask);
+                                                     "Splash", "Oil pastel", "Comma",
+                                                     "Gouache", "Hair / fan", "Strokes",
+                                                     "Dabs", "Splats"};
+                        int mask = int(std::lround(s.stampMask)) & 2047;
+                        char head[64];
+                        snprintf(head, sizeof(head), "Stamp images (%d of 11)###stampimgs",
+                                 [](int m) { int n = 0; for (; m; m &= m - 1) ++n; return n; }(mask));
+                        if (ui::Disclosure(head)) {
+                            // Two columns of switches: procedural, then scanned.
+                            auto grid = [&](const char* title, int f0, int f1) {
+                                ui::GroupLabel(title);
+                                if (!ImGui::BeginTable(title, 2, ImGuiTableFlags_SizingStretchSame))
+                                    return;
+                                for (int f = f0; f < f1; ++f) {
+                                    ImGui::TableNextColumn();
+                                    bool on = (mask >> f) & 1;
+                                    char lbl[48];
+                                    snprintf(lbl, sizeof(lbl), "%s##stamp%d", kFam[f], f);
+                                    if (ui::Toggle(lbl, &on)) {
+                                        mask = on ? (mask | (1 << f)) : (mask & ~(1 << f));
+                                        s.stampMask = float(mask);
+                                        lookDirty = true;
+                                    }
+                                }
+                                ImGui::EndTable();
+                            };
+                            grid("Procedural", 0, 8);
+                            grid("Scanned", 8, 11);
+                            const auto& names = pipe.stampNames();
+                            if (names.empty())
+                                ui::Caption("No scans loaded. Put brushstroke PNGs in the "
+                                            "'brushes' folder beside paintify.exe (subfolders "
+                                            "strokes, dabs, splats), then Reload.");
+                            else
+                                ui::Caption("%d scans loaded.", int(names.size()));
+                            if (ui::Button("Reload brush images")) {
+                                pipe.buildStamps();
                                 lookDirty = true;
                             }
                         }
-                        const auto& names = pipe.stampNames();
-                        if (names.empty())
-                            ui::Caption("No brush images loaded. Put brushstroke PNGs or scans "
-                                        "in a 'brushes' folder beside paintify.exe (subfolders "
-                                        "strokes, dabs, splats), then Reload.");
-                        else
-                            ui::Caption("%d brush images loaded.", int(names.size()));
-                        if (ui::Button("Reload brush images")) {
-                            pipe.buildStamps();
-                            lookDirty = true;
-                        }
                         sf("Stamp shading", &s.stampShade, 0.f, 1.f, "%.2f", &brushDef.stampShade,
                            "How much the image's paint thickness shades the colour.");
-                        sf("Stamp relief", &s.stampRelief, 0.f, 2.f, "%.2f", &brushDef.stampRelief,
-                           "How much the image's paint thickness raises the surface.");
                     }
                     if (ui::Disclosure("Mark per layer##marks")) {
                         ui::Caption("Give each brush size its own mark, largest first.");
                         const int nl = std::min(int(cfg.radii.size()), 8);
+                        // A stepped slider per layer: drag through the marks,
+                        // left end = follow the main Mark.
                         for (int l = 0; l < nl; ++l) {
                             char lbl[48];
                             snprintf(lbl, sizeof(lbl), "%.0f px##lm%d", cfg.radii[size_t(l)], l);
-                            markPicker(lbl, &s.layerMark[l], true, "Same as Mark");
+                            int v = std::clamp(int(std::lround(s.layerMark[l])), -1, kMarkCount - 1);
+                            const float d = brushDef.layerMark[l];
+                            ui::ScrubOpts o;
+                            o.format = "%.0f";
+                            o.def = &d;
+                            o.valueText = v < 0 ? "Same as Mark" : kMarks[v];
+                            o.help = "Drag to step through the marks. Far left uses the main Mark.";
+                            if (ui::ScrubInt(lbl, &v, -1, kMarkCount - 1, o)) {
+                                s.layerMark[l] = float(v);
+                                lookDirty = true;
+                            }
                         }
                     }
                 }
+                drawVariation();
                 if (ui::Disclosure("Advanced##brush")) {
                     ui::GroupLabel("Bristles");
                     sf("Bristle clumping", &s.bristleClump, 0.f, 1.f, "%.2f", &brushDef.bristleClump);
@@ -1664,23 +1729,12 @@ int main(int argc, char** argv) {
                 sf("Fades along stroke", &params.dryBrush, 0.f, 1.f, "%.2f", &kDefP.dryBrush);
                 ui::EndDisabledWhy();
 
-                // Moved here from the old Paint tab: these only ever act on
-                // the classic brush, and only while no finish relights them.
-                ui::GroupLabel("Relief");
-                const bool finishLights = styleP.enabled > 0.5f && styleP.finish > 0.f;
-                sf("Thickness", &params.impastoStrength, 0.f, 0.5f, "%.2f",
+                // Paint height lives here; its lighting is in Ground & finish.
+                sf("Paint thickness##classic", &params.impastoStrength, 0.f, 0.5f, "%.2f",
                    &kDefP.impastoStrength,
-                   "Paint height accumulated per stroke. Visible when Light strength or finish relief lighting is enabled.");
-                ui::BeginDisabledWhy(finishLights,
-                                     "Finish effects light the relief instead (Ground & finish).");
-                sf("Light strength", &params.impastoLight, 0.f, 0.5f, "%.2f",
-                   &kDefP.impastoLight);
-                ui::BeginDisabledWhy(params.impastoLight <= 0.f, "Raise Light strength first.");
-                sf("Light direction", &params.lightAngle, 0.f, 360.f, "%.0f", &kDefP.lightAngle,
-                   nullptr, "\xC2\xB0");
-                ui::EndDisabledWhy();
-                ui::EndDisabledWhy();
+                   "Paint height built up per stroke. Ground & finish lights it.");
             }
+            if (guiStyle <= 0) drawVariation();
         }
 
         // ── B. Strokes ──────────────────────────────────────────────
@@ -1719,11 +1773,6 @@ int main(int argc, char** argv) {
                "0 = straight strokes, 1 = strokes follow the image's curves.");
 
             if (ui::Disclosure("Advanced##strokes")) {
-                ui::GroupLabel("Variation");
-                sf("Size variation", &params.sizeJitter, 0.f, 0.6f, "%.2f", &kDefP.sizeJitter);
-                sf("Angle variation", &params.angleJitter, 0.f, 45.f, "%.0f", &kDefP.angleJitter,
-                   nullptr, "\xC2\xB0");
-
                 // Moved from the old Paint tab: direction is a path property.
                 ui::GroupLabel("Direction");
                 const char* kFields[] = {"Follow image", "Swirl", "Patches", "Curl", "Waves",
@@ -1742,7 +1791,9 @@ int main(int argc, char** argv) {
                 if (fm != 0)
                     lf("Pattern strength", &s.fieldMix, 0.f, 1.f, "%.2f", &kDefS.fieldMix,
                        "0 = follow the image; higher values add more of the selected pattern.");
-                lf("Wobble", &s.perturb, 0.f, 1.5f, "%.2f", &kDefS.perturb);
+                lf("Direction noise", &s.perturb, 0.f, 1.5f, "%.2f", &kDefS.perturb,
+                   "Random bends in the stroke directions. Hand wobble in Brush moves "
+                   "the stroke itself.");
                 ui::BeginDisabledWhy(fm != 1, "Only for the Swirl direction source.");
                 bool av = s.autoVortex > 0.5f;
                 if (ui::Toggle("Centre swirl on brightest area", &av)) {
@@ -1839,21 +1890,11 @@ int main(int argc, char** argv) {
             lf("Saturation", &s.saturation, 0.f, 2.f, "%.2f", &kDefS.saturation);
             lf("Warm / cool", &s.warmCool, -1.f, 1.f, "%.2f", &kDefS.warmCool,
                "Positive: warm lights and cool shadows. Negative: the reverse.");
-            if (ui::Disclosure("Advanced##colour")) {
-                ui::GroupLabel("Per-stroke variation");
-                sf("Hue##jitter", &params.jitterHue, 0.f, 0.3f, "%.2f", &kDefP.jitterHue);
-                sf("Saturation##jitter", &params.jitterSat, 0.f, 0.5f, "%.2f", &kDefP.jitterSat);
-                sf("Brightness##jitter", &params.jitterVal, 0.f, 0.5f, "%.2f", &kDefP.jitterVal);
-                sf("Opacity##jitter", &params.opacityJitter, 0.f, 0.6f, "%.2f",
-                   &kDefP.opacityJitter);
-                ui::GroupLabel("Broken colour");
-                lf("Lightness##broken", &s.labJitterL, 0.f, 20.f, "%.1f", &kDefS.labJitterL);
-                lf("Hue##broken", &s.labJitterAB, 0.f, 20.f, "%.1f", &kDefS.labJitterAB);
-                if (s.paletteCount > 0.f) {
-                    ui::GroupLabel("Palette");
-                    lf("Palette pull", &s.palettePull, 0.f, 1.f, "%.2f", &kDefS.palettePull);
-                    ui::Caption("From the loaded look's palette.");
-                }
+            ui::Caption("Per-stroke colour variation is under Brush > Variation.");
+            if (s.paletteCount > 0.f) {
+                ui::GroupLabel("Palette");
+                lf("Palette pull", &s.palettePull, 0.f, 1.f, "%.2f", &kDefS.palettePull);
+                ui::Caption("From the loaded look's palette.");
             }
         }
 
@@ -1882,6 +1923,20 @@ int main(int argc, char** argv) {
             lf("Photo over ground", &s.underOpacity, 0.f, 1.f, "%.2f", &kDefS.underOpacity,
                "How strongly the blurred photo shows over the toned ground.");
             ui::EndDisabledWhy();
+
+            if (styleP.brushModel <= 0.5f) {
+                // The classic tile brush lights its own paint height.
+                ui::GroupLabel("Relief lighting");
+                const bool finishLights = styleP.enabled > 0.5f && styleP.finish > 0.f;
+                ui::BeginDisabledWhy(finishLights, "Finish effects light the relief instead.");
+                sf("Light strength", &params.impastoLight, 0.f, 0.5f, "%.2f",
+                   &kDefP.impastoLight, "Lights the Paint thickness set in Brush.");
+                ui::BeginDisabledWhy(params.impastoLight <= 0.f, "Raise Light strength first.");
+                sf("Light direction", &params.lightAngle, 0.f, 360.f, "%.0f", &kDefP.lightAngle,
+                   nullptr, "\xC2\xB0");
+                ui::EndDisabledWhy();
+                ui::EndDisabledWhy();
+            }
 
             ui::GroupLabel("Finish");
             bool finishEnabled = s.finish > 0.9f;
