@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 // The brushkit style block: everything a painting *style* adds on top of the
@@ -179,6 +180,37 @@ struct StyleParams {
                           {1, 0, 1, 0}, {1, 0, 1, 0}, {1, 0, 1, 0}, {1, 0, 1, 0}};
     float layerB[8][4] = {{1, 1, 0, 0}, {1, 1, 0, 0}, {1, 1, 0, 0}, {1, 1, 0, 0},
                           {1, 1, 0, 0}, {1, 1, 0, 0}, {1, 1, 0, 0}, {1, 1, 0, 0}};
+
+    // --- mark library (bkMark[], appended so older param files still load) ---
+    // A mark is a different procedural *generator*, not a different setting of
+    // the bristle brush: see markName() in styles.h for the list. Every mark
+    // keeps the shared shape (tip, taper, caps) and colour logic.
+    // m0
+    float mark = 0.f;           // 0 bristle, 1 nib, 2 double-load, 3 rake, 4 sponge,
+                                // 5 knife, 6 stipple, 7 wash, 8 stamp
+    float markAlt = -1.f;       // second mark mixed into the same layer (-1 none)
+    float markAltMix = 0.f;     // fraction of strokes that use markAlt
+    float variety = 0.f;        // per-stroke randomisation of width, taper, texture
+    // m1
+    float wobble = 0.f;         // centreline wander, in half-widths
+    float wobbleLen = 4.f;      // wander wavelength, in widths
+    float nibAngle = 40.f;      // deg, broad-nib pen angle (mark 1)
+    float markDetail = 0.5f;    // per mark: tines, pore size, dab spacing, rim width
+    // m2
+    float loadShift = 0.35f;    // double-load: value split between the two paints
+    float loadHue = 0.04f;      // double-load: hue split (turns)
+    float spatter = 0.f;        // droplets flung off the stroke
+    float spatterSize = 0.18f;  // droplet radius, in half-widths
+    // m3, m4: per-layer mark, coarse to fine (-1 = use `mark`)
+    float layerMark[8] = {-1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f};
+    // m5: stamp brushes (mark 8, src/brush_stamps.h)
+    float stampMask = 255.f;    // bit f = procedural family f; bits 8-10 = loaded
+                                // strokes, dabs, splats (brushes/ subfolders)
+    float stampShade = 0.3f;    // stamp paint height shades the colour
+    float stampRelief = 1.f;    // stamp paint height feeds the impasto relief
+    float stampLoaded = 0.f;    // set by the pipeline: loaded counts, a byte per group
 };
 static_assert(sizeof(StyleParams) % 16 == 0, "Style must stay vec4-aligned");
-static_assert(sizeof(StyleParams) == (33 + 16 + 8 + 8) * 16, "Style layout drifted from style.glsl");
+static_assert(sizeof(StyleParams) == (33 + 16 + 8 + 8 + 6) * 16, "Style layout drifted from style.glsl");
+// Size of the block before the mark library, for loading older param files.
+constexpr size_t kStyleParamsV1Size = (33 + 16 + 8 + 8) * 16;

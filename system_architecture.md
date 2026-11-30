@@ -539,9 +539,78 @@ brushkit paints a style in several passes with different brushes. Here each Hert
 
 `relax` repaints the whole pool with `CUR_LAYER` at the last layer, so per-layer roles only approximately survive relaxation. The styles do not use relax.
 
+## Mark library
+
+The brushkit brush is one generator with many settings, so every brush that
+only re-tunes it reads as a variation of the same mark. The mark library adds
+generators that lay paint differently in kind. Each one keeps the stroke's
+envelope (path, length, taper, caps, colour) from the shared code in
+`stroke.vert` / `stroke.frag` and replaces how paint fills it.
+
+| `mark` | Generator |
+|---|---|
+| 0 bristle | brushkit's brush, unchanged |
+| 1 broad nib | width = nib projection across the travel direction (vertex), hard ink, pooled rims, dry hairlines |
+| 2 double-loaded | two Lab-shifted paints split across the width, a wandering bristle-dragged boundary |
+| 3 rake | 3-9 separate tines, each with its own offset, width, start, end and wander |
+| 4 sponge | stroke-space Worley blobs plus a thin film, torn fBm outline |
+| 5 knife | skewed square lift-off, scraped streaks that drag the wet layer below, trailing ridge and end lip |
+| 6 stipple | the stroke as a chain of separate dabs, each with its own size, offset and tint |
+| 7 wash | transparent glaze normalised to the paint's value, dried dark rim, granulation in the tooth |
+| 8 stamp | one whole brushstroke image stretched over the stroke (below) |
+
+Modifiers that apply to every mark: `variety` (per-stroke width, taper,
+texture, opacity), `wobble` (the centreline wanders, displaced in the vertex
+shader so the ribbon stays whole), `spatter` (stroke-space Worley droplets past
+the edge, denser toward the lift-off). Mixing: `layerMark[l]` gives each layer
+its own mark and `markAlt` / `markAltMix` mixes a second mark into a share of
+strokes.
+
+All per-stroke choices come from `markSeed(texHash)`, the stroke's
+position-seeded hash (see "Stroke identity is hashed from position"), so a
+video's strokes keep their mark from frame to frame. `strokeMark` and
+`strokeVariation` must be called with the same hash in both stages, which is
+why they live in `style.glsl`. With every mark field at its default the output
+is bit-identical to the brushkit brush; check that with a diff of an existing
+style against the previous build.
+
+The fields are a separate `bkMark[6]` block after `bkLayerB`, not more `bk[]`
+entries, so a param file written before it existed still loads
+(`kStyleParamsV1Size`).
+
+### Stamp brushes (`src/brush_stamps.cpp`, mark 8)
+
+The other way to make a mark, and the one stamp-based painting programs use
+(FotoSketcher's painting effects were the reference): a stroke is one finished
+brushstroke *image* -- bristle streaks, a loaded start, a ragged dry end --
+stretched from half a width before the stroke's start to half a width past its
+end. The mark library's other generators build texture as the stroke is drawn;
+a stamp brings it whole.
+
+The images live in a `GL_TEXTURE_2D_ARRAY` (RG16F: coverage, paint height),
+256 x 64, unit 9. Layers 0-31 are 8 procedural families x 4 variants, baked on
+the host once: oil flat, filbert, dry brush, watercolour splash, oil pastel,
+comma, gouache, hair / fan. Then up to 96 images from a `brushes` folder beside
+the executable (else `assets/brushes`), in three groups by subfolder:
+`strokes/` (and the folder itself), `dabs/`, `splats/`. Alpha is coverage
+when present, otherwise darkness on a white scan; coverage is normalised to its
+98th percentile, since scanned watercolour is faint; each image is straightened
+along its coverage-weighted principal axis and cropped to its ink with an empty
+margin kept, since both axes clamp. The bundled set is 62 CC0 scans (see
+`assets/brushes/SOURCES.md`).
+`paintify --dump-stamps sheet.png` writes them all to one image.
+
+`stampMask` picks families by bit (bits 8-10 = loaded strokes, dabs, splats,
+each ignored when that group is empty). The family, the variant and mirror
+flips are hashed from the stroke, like every other per-stroke choice.
+`stampLoaded` carries the three group counts, one byte each, and is written by
+the pipeline into the style block in `uploadStyle`, which is why the array is
+built there on first use. The vertex shader drops the taper profile for stamps: the image
+carries its own.
+
 ## Things that are easy to break
 
-- `StyleParams` and `style.glsl` must match field for field. `static_assert(sizeof(StyleParams) == 65 * 16)` guards the size, not the order. Add fields only in groups of four at the end of the `bk[]` block, and bump the array size in `style.glsl`.
+- `StyleParams` and `style.glsl` must match field for field. `static_assert(sizeof(StyleParams) == 71 * 16)` guards the size, not the order. Add fields only in groups of four at the end of the `bk[]` block, and bump the array size in `style.glsl`.
 - `.sbr` files store the style block as raw floats in layout order. A layout change makes old files report an unrecognised `style-block` rather than load a scrambled style.
 - Every style length is multiplied by `scale` in `styles.cpp`. A new pixel-valued knob must be scaled there too, or it will look right at 1000 px and wrong at 4K.
 - `post.comp` binds `uSrc` on unit 4, which is also the brush array's unit. The raster pass rebinds the brush before every draw, so keep that rebind.

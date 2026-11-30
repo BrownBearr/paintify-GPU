@@ -61,6 +61,11 @@ public:
     // radii or bristle density change; costs well under a millisecond.
     void buildBrushTiles(const std::vector<float>& radii, float bristleDensity);
 
+    // (Re)builds the stamp brushes: the procedural families plus every image
+    // in `dir` (stamps::defaultDir() when empty). Returns the images loaded.
+    int buildStamps(const std::string& dir = std::string());
+    const std::vector<std::string>& stampNames() const { return m_stampNames; }
+
     // Paints the canvas. `temporal` reuses the previous frame's canvas and
     // repaints only the cells whose source moved (frameDiffThreshold).
     void render(const TuningParams& base, const RenderConfig& cfg, bool temporal = false);
@@ -253,6 +258,9 @@ private:
     bool m_srcRefValid = false;
     bool m_underValid = false;
     GLuint m_brushTex = 0;
+    GLuint m_stampTex = 0;
+    int m_stampLoaded = 0;
+    std::vector<std::string> m_stampNames;
 
     GLuint m_paramsUbo = 0;
     GLuint m_cellBuf = 0, m_seedBuf = 0, m_vertexBuf = 0;

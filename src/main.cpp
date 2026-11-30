@@ -16,6 +16,7 @@
 #include "pipeline.h"
 #include "params.h"
 #include "brush_atlas.h"
+#include "brush_stamps.h"
 #include "media.h"
 #include "jobs.h"
 #include "filedialog.h"
@@ -106,6 +107,7 @@ struct Options {
     std::string style;              // empty / "none" = classic tile brush
     float styleScale = NAN;         // NaN = width multiplier 1
     bool listStyles = false;
+    std::string dumpStamps;     // write the stamp brush images as one PNG sheet
     bool play = false;              // interactive: start playing a --in video
 };
 
@@ -242,6 +244,7 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--style")           o.style = next(i);
         else if (a == "--style-scale")     o.styleScale = std::strtof(next(i), nullptr);
         else if (a == "--list-styles")     o.listStyles = true;
+        else if (a == "--dump-stamps")     o.dumpStamps = next(i);
         else if (a == "--play")            o.play = true;
         else if (a == "--frames")        { o.framesDir = next(i); o.headless = true; }
         else if (a == "--video")         { o.videoIn = next(i); o.headless = true; }
@@ -736,6 +739,27 @@ void printTimings(const Pipeline& pipe, float relaxAreaWeight) {
 int main(int argc, char** argv) {
     const Options opt = parseArgs(argc, argv);
 
+    if (!opt.dumpStamps.empty()) {
+        // Every stamp, one row per family (loaded images last), coverage as
+        // dark paint on white and paint height in the red channel.
+        const stamps::StampArray a = stamps::build(stamps::defaultDir());
+        const int cols = stamps::VARIANTS, rows = (a.layers + cols - 1) / cols;
+        const int sw = stamps::W + 8, sh = stamps::H + 8;
+        std::vector<unsigned char> px(size_t(sw) * cols * sh * rows * 4, 255);
+        for (int l = 0; l < a.layers; ++l)
+            for (int y = 0; y < stamps::H; ++y)
+                for (int x = 0; x < stamps::W; ++x) {
+                    const size_t si = (size_t(l) * stamps::H * stamps::W + size_t(y) * stamps::W + x) * 2;
+                    const float c = a.data[si], h = a.data[si + 1];
+                    const int X = (l % cols) * sw + 4 + x, Y = (l / cols) * sh + 4 + y;
+                    unsigned char* o = &px[(size_t(Y) * sw * cols + X) * 4];
+                    o[0] = (unsigned char)(255.f * (1.f - c * (1.f - 0.6f * h)));
+                    o[1] = o[2] = (unsigned char)(255.f * (1.f - c));
+                }
+        stbi_write_png(opt.dumpStamps.c_str(), sw * cols, sh * rows, 4, px.data(), sw * cols * 4);
+        printf("%d stamps (%d loaded) -> %s\n", a.layers, a.loaded, opt.dumpStamps.c_str());
+        return 0;
+    }
     if (opt.listStyles) {
         for (const styles::Info& s : styles::list())
             printf("%-14s %-24s %-24s %s\n", s.key, s.name, s.era, s.years);
@@ -1503,6 +1527,104 @@ int main(int argc, char** argv) {
                    "Less paint gives broken, dry strokes.");
                 sf("Paint thickness", &s.impasto, 0.f, 2.f, "%.2f", &brushDef.impasto,
                    "Raised paint height, lit by Brush relief in Ground & finish.");
+
+                // ── Mark library: what kind of mark, not how it is tuned ──
+                {
+                    static const char* kMarks[] = {"Bristle", "Broad nib", "Double-loaded",
+                                                   "Rake", "Sponge", "Knife", "Stipple dabs",
+                                                   "Wash", "Stamp (brush images)"};
+                    constexpr int kMarkCount = int(sizeof(kMarks) / sizeof(kMarks[0]));
+                    auto markPicker = [&](const char* label, float* value, bool allowNone,
+                                          const char* noneText) {
+                        const int cur = int(std::lround(*value));
+                        const char* preview = (cur < 0 || cur >= kMarkCount)
+                                                  ? noneText : kMarks[cur];
+                        if (ui::BeginSelect(label, preview)) {
+                            if (allowNone && ui::SelectItem(noneText, cur < 0)) {
+                                *value = -1.f;
+                                lookDirty = true;
+                            }
+                            for (int m = 0; m < kMarkCount; ++m)
+                                if (ui::SelectItem(kMarks[m], m == cur)) {
+                                    *value = float(m);
+                                    lookDirty = true;
+                                }
+                            ui::EndSelect();
+                        }
+                    };
+                    ui::GroupLabel("Mark");
+                    markPicker("Mark##kind", &s.mark, false, "Bristle");
+                    ui::Tooltip("How paint is laid inside each stroke. Each mark is its own "
+                                "procedural generator.");
+                    markPicker("Mixed with##alt", &s.markAlt, true, "Nothing");
+                    ui::BeginDisabledWhy(s.markAlt < 0.f, "Choose a second mark first.");
+                    sf("Mix amount", &s.markAltMix, 0.f, 1.f, "%.2f", &brushDef.markAltMix,
+                       "Share of strokes that use the second mark.");
+                    ui::EndDisabledWhy();
+                    sf("Stroke variety", &s.variety, 0.f, 1.f, "%.2f", &brushDef.variety,
+                       "Each stroke gets its own width, taper, texture and opacity.");
+                    sf("Hand wobble", &s.wobble, 0.f, 1.f, "%.2f", &brushDef.wobble,
+                       "The stroke wanders off its guide line.");
+                    sf("Spatter", &s.spatter, 0.f, 1.f, "%.2f", &brushDef.spatter,
+                       "Droplets flung off the sides and end of each stroke.");
+                    const int mk = int(std::lround(s.mark));
+                    const int alt = int(std::lround(s.markAlt));
+                    auto uses = [&](int m) { return mk == m || alt == m; };
+                    if (uses(1))
+                        sf("Nib angle", &s.nibAngle, -90.f, 90.f, "%.0f", &brushDef.nibAngle,
+                           "Pen angle. Strokes across it are broad, along it hairline.",
+                           "\xC2\xB0");
+                    if (uses(2)) {
+                        sf("Light / dark split", &s.loadShift, 0.f, 1.f, "%.2f", &brushDef.loadShift);
+                        sf("Hue split", &s.loadHue, 0.f, 0.25f, "%.2f", &brushDef.loadHue);
+                    }
+                    if (uses(3) || uses(4) || uses(6) || uses(7))
+                        sf("Mark detail", &s.markDetail, 0.f, 1.f, "%.2f", &brushDef.markDetail,
+                           "Rake: tine count. Sponge: pore size. Stipple: dab spacing. "
+                           "Wash: rim width.");
+                    if (uses(8)) {
+                        ui::GroupLabel("Stamp images");
+                        static const char* kFam[] = {"Oil flat", "Filbert", "Dry brush",
+                                                     "Watercolour splash", "Oil pastel", "Comma",
+                                                     "Gouache", "Hair / fan", "Scanned strokes",
+                                                     "Scanned dabs", "Scanned splats"};
+                        int mask = int(std::lround(s.stampMask));
+                        for (int f = 0; f < 11; ++f) {
+                            bool on = (mask >> f) & 1;
+                            char lbl[48];
+                            snprintf(lbl, sizeof(lbl), "%s##stamp%d", kFam[f], f);
+                            if (ui::Toggle(lbl, &on)) {
+                                mask = on ? (mask | (1 << f)) : (mask & ~(1 << f));
+                                s.stampMask = float(mask);
+                                lookDirty = true;
+                            }
+                        }
+                        const auto& names = pipe.stampNames();
+                        if (names.empty())
+                            ui::Caption("No brush images loaded. Put brushstroke PNGs or scans "
+                                        "in a 'brushes' folder beside paintify.exe (subfolders "
+                                        "strokes, dabs, splats), then Reload.");
+                        else
+                            ui::Caption("%d brush images loaded.", int(names.size()));
+                        if (ui::Button("Reload brush images")) {
+                            pipe.buildStamps();
+                            lookDirty = true;
+                        }
+                        sf("Stamp shading", &s.stampShade, 0.f, 1.f, "%.2f", &brushDef.stampShade,
+                           "How much the image's paint thickness shades the colour.");
+                        sf("Stamp relief", &s.stampRelief, 0.f, 2.f, "%.2f", &brushDef.stampRelief,
+                           "How much the image's paint thickness raises the surface.");
+                    }
+                    if (ui::Disclosure("Mark per layer##marks")) {
+                        ui::Caption("Give each brush size its own mark, largest first.");
+                        const int nl = std::min(int(cfg.radii.size()), 8);
+                        for (int l = 0; l < nl; ++l) {
+                            char lbl[48];
+                            snprintf(lbl, sizeof(lbl), "%.0f px##lm%d", cfg.radii[size_t(l)], l);
+                            markPicker(lbl, &s.layerMark[l], true, "Same as Mark");
+                        }
+                    }
+                }
                 if (ui::Disclosure("Advanced##brush")) {
                     ui::GroupLabel("Bristles");
                     sf("Bristle clumping", &s.bristleClump, 0.f, 1.f, "%.2f", &brushDef.bristleClump);

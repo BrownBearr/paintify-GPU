@@ -503,6 +503,7 @@ void knife(float s, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
     st.ridge = 0.8f; st.startBlob = 0.2f; st.flatten = 1.f; st.smear = 0.25f; st.smearLen = 0.8f;
     st.streakNoise = 0.25f; st.streakLen = 1.f; st.dryTooth = 0.25f; st.load = 0.9f; st.dryout = 0.4f;
     st.groove = 0.1f;
+    st.mark = 5.f; st.variety = 0.35f;           // mark library: planar knife slab
     st.fieldMode = 2.f; st.patchCell = 40.f * s; st.patchJitter = 0.5f; st.patchQuant = 0.f;
     st.fallbackAngle = 11.f;
     st.saturation = 1.15f; st.labJitterL = 6.f; st.labJitterAB = 4.f;
@@ -569,6 +570,181 @@ void gestural(float s, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
     st.impastoLight = 0.9f; st.reliefScale = 2.f; st.specular = 0.25f;
 }
 
+// ---------------------------------------------------------------------------
+// Mark library brushes. These are not historical recipes: each one selects a
+// different procedural mark generator in stroke.frag (style.h `mark`), so the
+// marks differ in kind, not only in setting. They are brush-only: picking one
+// in the Brush menu sets the mark and leaves colour, strokes and finish alone.
+// ---------------------------------------------------------------------------
+
+// Broad-nib pen: thick and thin from the stroke's direction alone.
+void nibInk(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    base(p, cfg, st);
+    st.mark = 1.f; st.nibAngle = 40.f; st.variety = 0.25f;
+    st.tip = 0.f; st.taperStart = 0.08f; st.taperEnd = 0.3f; st.tipMin = 0.3f;
+    st.widthScale = 1.15f; st.bristles = 0.f; st.load = 0.85f;
+    st.edgeRough = 0.06f; st.edgeSoft = 0.4f; st.endJag = 0.1f;
+    st.impasto = 0.08f; st.ridge = 0.f; st.startBlob = 0.f; st.flatten = 0.2f;
+    st.groove = 0.f; st.grooveColor = 0.f; st.streakNoise = 0.f;
+}
+
+// Two paints on one brush, split across its width.
+void doubleLoad(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    base(p, cfg, st);
+    st.mark = 2.f; st.loadShift = 0.45f; st.loadHue = 0.05f; st.variety = 0.35f;
+    st.tip = 2.f; st.taperStart = 0.1f; st.taperEnd = 0.4f; st.tipMin = 0.25f; st.swell = 0.15f;
+    st.widthScale = 1.25f; st.bristles = 26.f; st.bristleClump = 0.3f; st.bristleContrast = 0.25f;
+    st.streakNoise = 0.25f; st.streakLen = 4.f; st.dryout = 0.2f;
+    st.edgeRough = 0.08f; st.endJag = 0.35f; st.impasto = 0.4f; st.ridge = 0.4f;
+}
+
+// Separated tines: grass, hair, wood grain, foliage.
+void rake(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    base(p, cfg, st);
+    st.mark = 3.f; st.markDetail = 0.55f; st.variety = 0.5f; st.wobble = 0.15f; st.wobbleLen = 3.f;
+    st.tip = 5.f; st.taperStart = 0.06f; st.taperEnd = 0.35f; st.tipMin = 0.5f;
+    st.widthScale = 1.4f; st.bristles = 0.f; st.load = 0.85f; st.dryout = 0.45f;
+    st.streakNoise = 0.3f; st.streakLen = 3.f; st.edgeSoft = 0.6f; st.edgeRough = 0.f;
+    st.impasto = 0.55f; st.ridge = 0.f; st.flatten = 0.3f; st.groove = 0.f;
+}
+
+// Sea sponge: dabbed, porous, no direction.
+void sponge(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    base(p, cfg, st);
+    st.mark = 4.f; st.markDetail = 0.4f; st.variety = 0.45f;
+    st.tip = 0.f; st.taperStart = 0.f; st.taperEnd = 0.f; st.tipMin = 1.f;
+    st.widthScale = 1.5f; st.bristles = 0.f; st.load = 0.7f; st.edgeSoft = 0.7f;
+    st.edgeRough = 0.1f; st.impasto = 0.35f; st.ridge = 0.f; st.flatten = 0.3f; st.groove = 0.f;
+    st.bristleContrast = 0.f; st.streakNoise = 0.f;
+}
+
+// A stroke broken into separate dabs of varied size and tint.
+void brokenDabs(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    base(p, cfg, st);
+    st.mark = 6.f; st.markDetail = 0.45f; st.variety = 0.4f;
+    st.tip = 2.f; st.taperStart = 0.1f; st.taperEnd = 0.3f; st.tipMin = 0.5f;
+    st.widthScale = 1.05f; st.bristles = 14.f; st.bristleClump = 0.3f; st.bristleContrast = 0.2f;
+    st.edgeSoft = 0.6f; st.edgeRough = 0.f; st.impasto = 0.55f; st.ridge = 0.f; st.flatten = 0.4f;
+    st.streakNoise = 0.15f; st.groove = 0.f;
+}
+
+// Transparent wash with a dried rim and granulation.
+void wetWash(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    base(p, cfg, st);
+    st.mark = 7.f; st.markDetail = 0.4f; st.variety = 0.45f; st.wobble = 0.1f;
+    st.tip = 0.f; st.taperStart = 0.15f; st.taperEnd = 0.3f; st.tipMin = 0.5f; st.swell = 0.2f;
+    st.widthScale = 1.5f; st.bristles = 2.f; st.load = 0.7f; st.edgeSoft = 1.0f;
+    st.edgeRough = 0.1f; st.impasto = 0.f; st.ridge = 0.f; st.flatten = 0.f; st.groove = 0.f;
+    st.bristleContrast = 0.05f; st.streakNoise = 0.05f;
+}
+
+// A different mark for every layer: washes block in, double-loaded strokes
+// model, bristle strokes describe, dabs and tines accent.
+void studioMix(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    base(p, cfg, st);
+    st.layerMark[0] = 7.f; st.layerMark[1] = 2.f; st.layerMark[2] = 0.f; st.layerMark[3] = 6.f;
+    for (int l = 4; l < 8; ++l) st.layerMark[l] = 3.f;
+    st.variety = 0.45f; st.wobble = 0.08f; st.spatter = 0.08f; st.markDetail = 0.45f;
+    st.loadShift = 0.35f; st.loadHue = 0.04f;
+    st.tip = 2.f; st.taperStart = 0.1f; st.taperEnd = 0.35f; st.tipMin = 0.35f;
+    st.widthScale = 1.2f; st.bristles = 22.f; st.bristleClump = 0.35f; st.bristleContrast = 0.22f;
+    st.streakNoise = 0.2f; st.dryout = 0.25f; st.edgeRough = 0.1f; st.endJag = 0.35f;
+    st.impasto = 0.45f; st.ridge = 0.4f; st.pickup = 0.08f;
+}
+
+// Loose and physical: bristle and knife mixed, wandering lines, flung paint.
+void wildGesture(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    base(p, cfg, st);
+    st.mark = 0.f; st.markAlt = 5.f; st.markAltMix = 0.3f;
+    st.variety = 0.85f; st.wobble = 0.4f; st.wobbleLen = 2.5f; st.spatter = 0.35f; st.spatterSize = 0.2f;
+    st.tip = 1.f; st.taperStart = 0.05f; st.taperEnd = 0.3f; st.tipMin = 0.3f;
+    st.widthScale = 1.3f; st.bristles = 30.f; st.bristleClump = 0.5f; st.bristleContrast = 0.3f;
+    st.streakNoise = 0.35f; st.streakLen = 4.f; st.dryout = 0.45f; st.dryTooth = 0.2f;
+    st.edgeRough = 0.18f; st.endJag = 0.7f; st.impasto = 0.7f; st.ridge = 0.5f;
+    st.pickup = 0.15f; st.smear = 0.2f; st.smearLen = 1.2f;
+}
+
+// ---------------------------------------------------------------------------
+// Stamp brushes (mark 8): each stroke is one whole brushstroke image, the way
+// stamp-based painting programs lay textured brush images (FotoSketcher's
+// painting effects were the reference for the set). stampMask picks the
+// image families: 1 oil flat, 2 filbert, 4 dry brush, 8 watercolour splash,
+// 16 oil pastel, 32 comma, 64 gouache, 128 hair / fan, then loaded images:
+// 256 strokes, 512 dabs, 1024 splats (assets/brushes subfolders).
+// ---------------------------------------------------------------------------
+void stampBase(TuningParams& p, RenderConfig& cfg, StyleParams& st, float mask) {
+    base(p, cfg, st);
+    st.mark = 8.f; st.stampMask = mask;
+    st.tip = 0.f; st.taperStart = 0.f; st.taperEnd = 0.f; st.tipMin = 1.f; st.swell = 0.f;
+    st.bristles = 0.f; st.edgeRough = 0.f; st.endJag = 0.f; st.edgeSoft = 0.5f;
+    st.streakNoise = 0.f; st.dryout = 0.f; st.dryTooth = 0.f; st.load = 1.f;
+    st.groove = 0.f; st.grooveColor = 0.f; st.ridge = 0.f; st.startBlob = 0.f;
+}
+
+// Thick oil strokes with bristle ridges and a loaded start.
+void stampImpasto(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    stampBase(p, cfg, st, 1.f + 2.f + 32.f);
+    st.widthScale = 1.5f; st.variety = 0.4f; st.stampShade = 0.35f; st.stampRelief = 1.2f;
+    st.impasto = 0.9f; st.flatten = 0.6f;
+}
+
+// Looser, more varied strokes: flats, dry brush and hair marks mixed.
+void stampLoose(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    stampBase(p, cfg, st, 1.f + 4.f + 128.f);
+    st.widthScale = 1.6f; st.variety = 0.75f; st.wobble = 0.25f; st.wobbleLen = 3.f;
+    st.stampShade = 0.3f; st.stampRelief = 1.f; st.impasto = 0.6f; st.flatten = 0.5f;
+}
+
+// Waxy pastel stamps that catch only the high points.
+void stampPastel(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    stampBase(p, cfg, st, 16.f);
+    st.widthScale = 1.35f; st.variety = 0.45f; st.stampShade = 0.2f; st.stampRelief = 0.6f;
+    st.impasto = 0.3f; st.flatten = 0.2f;
+}
+
+// Watercolour splashes laid along the flow, with dried rims and droplets.
+void stampSplash(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    stampBase(p, cfg, st, 8.f + 1024.f);
+    st.widthScale = 1.8f; st.variety = 0.5f; st.stampShade = 0.1f; st.stampRelief = 0.f;
+    st.impasto = 0.f; st.flatten = 0.f;
+}
+
+// Opaque matte gouache: flat covering strokes, little relief.
+void stampGouache(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    stampBase(p, cfg, st, 64.f + 2.f);
+    st.widthScale = 1.35f; st.variety = 0.3f; st.stampShade = 0.12f; st.stampRelief = 0.4f;
+    st.impasto = 0.3f; st.flatten = 1.f;
+}
+
+// Smooth blended filbert strokes, for portraits.
+void stampSmooth(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    stampBase(p, cfg, st, 2.f);
+    st.widthScale = 1.3f; st.variety = 0.2f; st.stampShade = 0.15f; st.stampRelief = 0.5f;
+    st.impasto = 0.35f; st.flatten = 0.8f;
+}
+
+// Scanned brushstroke images (assets/brushes/strokes); the procedural set
+// when none load.
+void stampImages(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    stampBase(p, cfg, st, 256.f);
+    st.widthScale = 1.6f; st.variety = 0.5f; st.stampShade = 0.3f; st.stampRelief = 1.f;
+    st.impasto = 0.6f; st.flatten = 0.5f;
+}
+
+// Scanned dabs and splats: blotted, sponged, flicked paint.
+void stampScanDabs(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    stampBase(p, cfg, st, 512.f + 1024.f);
+    st.widthScale = 1.9f; st.variety = 0.6f; st.stampShade = 0.25f; st.stampRelief = 0.6f;
+    st.impasto = 0.4f; st.flatten = 0.4f;
+}
+
+// Everything scanned, mixed with the procedural oil strokes.
+void stampScanMix(float, TuningParams& p, RenderConfig& cfg, StyleParams& st) {
+    stampBase(p, cfg, st, 1.f + 32.f + 256.f + 512.f);
+    st.widthScale = 1.6f; st.variety = 0.65f; st.wobble = 0.15f; st.spatter = 0.1f;
+    st.stampShade = 0.3f; st.stampRelief = 1.f; st.impasto = 0.7f; st.flatten = 0.5f;
+}
+
 using ApplyFn = void (*)(float, TuningParams&, RenderConfig&, StyleParams&);
 
 struct Entry { Info info; ApplyFn fn; };
@@ -623,6 +799,40 @@ const std::vector<Entry>& entries() {
           "Long confident flat strokes on a toned ground, loaded highlights last."}, allaPrima},
         {{"pastel", "Dry pastel", "Impressionist pastel", "1870-1900", "Degas, Cassatt",
           "Chalk catching only the paper's tooth, hatched and cross-hatched."}, pastel},
+        {{"nib", "Broad nib ink", "Mark library", "Procedural", "Broad-edged pen",
+          "Hard ink whose width comes from the stroke's direction: hairlines and swells."}, nibInk},
+        {{"double", "Double-loaded", "Mark library", "Procedural", "One-stroke decorative painting",
+          "Two paints on one brush, light on one side and dark on the other."}, doubleLoad},
+        {{"rake", "Rake and fan", "Mark library", "Procedural", "Fan and rake brushes",
+          "Separate tines with their own lengths: grass, hair, foliage, grain."}, rake},
+        {{"sponge", "Sea sponge", "Mark library", "Procedural", "Sponge dabbing",
+          "Porous dabbed paint with torn edges and no direction."}, sponge},
+        {{"dabs", "Broken dabs", "Mark library", "Procedural", "Broken-colour dabs",
+          "Each stroke breaks into separate dabs of varied size and tint."}, brokenDabs},
+        {{"wash", "Wet wash", "Mark library", "Procedural", "Transparent glazing",
+          "Transparent glazes that pool into dark rims and granulate."}, wetWash},
+        {{"studio", "Studio mix", "Mark library", "Procedural", "A mark per layer",
+          "Washes block in, double-loaded strokes model, bristles describe, dabs and tines accent."}, studioMix},
+        {{"wild", "Wild gesture", "Mark library", "Procedural", "Mixed marks",
+          "Bristle and knife strokes mixed, wandering lines, flung spatter."}, wildGesture},
+        {{"stamp_impasto", "Impasto strokes", "Stamp brushes", "Brush images", "Stamp-based oil painting",
+          "Whole brushstroke images: bristle ridges, loaded starts, dry ends."}, stampImpasto},
+        {{"stamp_loose", "Loose brushstrokes", "Stamp brushes", "Brush images", "Stamp-based oil painting",
+          "Flats, dry brush and hair marks mixed, varied and wandering."}, stampLoose},
+        {{"stamp_pastel", "Oil pastel stamps", "Stamp brushes", "Brush images", "Oil pastel",
+          "Waxy grainy marks that catch only the paper's high points."}, stampPastel},
+        {{"stamp_splash", "Watercolour splashes", "Stamp brushes", "Brush images", "Watercolour",
+          "Splash shapes with dried rims and droplets, laid along the flow."}, stampSplash},
+        {{"stamp_gouache", "Gouache", "Stamp brushes", "Brush images", "Gouache",
+          "Opaque, flat, matte strokes with crisp edges."}, stampGouache},
+        {{"stamp_smooth", "Smooth oil", "Stamp brushes", "Brush images", "Blended oil",
+          "Soft tapered filbert strokes that blend into each other."}, stampSmooth},
+        {{"stamp_images", "Scanned strokes", "Stamp brushes", "Brush images", "assets/brushes/strokes",
+          "Real brushstroke scans from the brushes folder."}, stampImages},
+        {{"stamp_dabs", "Scanned dabs", "Stamp brushes", "Brush images", "assets/brushes/dabs, splats",
+          "Blotted, sponged and flicked paint from scanned dabs and splats."}, stampScanDabs},
+        {{"stamp_mix", "Scanned mix", "Stamp brushes", "Brush images", "Scans + procedural",
+          "Scanned strokes and dabs mixed with procedural oil strokes."}, stampScanMix},
     };
     return e;
 }
@@ -683,6 +893,12 @@ void applyBrushTexture(int index, StyleParams& st) {
     BRUSH_FIELD(impasto); BRUSH_FIELD(ridge); BRUSH_FIELD(startBlob);
     BRUSH_FIELD(flatten); BRUSH_FIELD(groove); BRUSH_FIELD(groovePx);
     BRUSH_FIELD(grooveColor);
+    // mark library
+    BRUSH_FIELD(mark); BRUSH_FIELD(markAlt); BRUSH_FIELD(markAltMix); BRUSH_FIELD(variety);
+    BRUSH_FIELD(wobble); BRUSH_FIELD(wobbleLen); BRUSH_FIELD(nibAngle); BRUSH_FIELD(markDetail);
+    BRUSH_FIELD(loadShift); BRUSH_FIELD(loadHue); BRUSH_FIELD(spatter); BRUSH_FIELD(spatterSize);
+    BRUSH_FIELD(stampMask); BRUSH_FIELD(stampShade); BRUSH_FIELD(stampRelief);
+    for (int l = 0; l < 8; ++l) st.layerMark[l] = recipe.layerMark[l];
 #undef BRUSH_FIELD
     // The source recipes for these eras were flat compositing effects, so
     // define a usable mark when borrowing their material as a brush texture.

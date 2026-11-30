@@ -33,6 +33,7 @@ set(PAINTIFY_SOURCES
     src/pipeline.cpp
     src/gl_util.cpp
     src/brush_atlas.cpp
+    src/brush_stamps.cpp
     src/media.cpp
     src/jobs.cpp
     src/filedialog.cpp
@@ -113,6 +114,8 @@ if(APPLE)
                 "${PAINTIFY_RES}/licenses"
         COMMAND ${CMAKE_COMMAND} -E copy
                 "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/paintify.png" "${PAINTIFY_RES}/paintify.png"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_SOURCE_DIR}/assets/brushes" "${PAINTIFY_RES}/brushes"
         COMMAND codesign --force --sign - --timestamp=none "$<TARGET_BUNDLE_DIR:paintify>"
         VERBATIM)
 
@@ -146,6 +149,8 @@ install(CODE "
     file(INSTALL \${_paintify_dlls} DESTINATION \"\${CMAKE_INSTALL_PREFIX}\")
 ")
 install(DIRECTORY shaders DESTINATION .)
+# Scanned brush images (CC0, see assets/brushes/SOURCES.md) for the stamp brushes.
+install(DIRECTORY assets/brushes/ DESTINATION brushes)
 install(DIRECTORY assets/fonts/ DESTINATION fonts PATTERN "*.txt" EXCLUDE)
 install(FILES assets/fonts/SchibstedGrotesk-OFL.txt DESTINATION licenses)
 install(FILES assets/fonts/GeistMono-OFL.txt DESTINATION licenses)

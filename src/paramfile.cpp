@@ -166,6 +166,11 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
             if (st && vals.size() == sizeof(StyleParams) / sizeof(float)) {
                 std::memcpy(st, vals.data(), sizeof(StyleParams));
                 if (haveStyle) *haveStyle = true;
+            } else if (st && vals.size() == kStyleParamsV1Size / sizeof(float)) {
+                // Saved before the mark library existed: keep its defaults.
+                *st = StyleParams{};
+                std::memcpy(st, vals.data(), kStyleParamsV1Size);
+                if (haveStyle) *haveStyle = true;
             } else if (st) {
                 ++unknown;   // written by a build with a different style layout
             }

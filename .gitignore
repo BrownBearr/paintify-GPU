@@ -19,3 +19,7 @@ dist/
 
 audit/
 exports/
+
+# CC0 brush images used by the stamp brushes
+!assets/brushes/**/*.png
+!assets/brushes/**/*.jpg

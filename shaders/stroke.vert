@@ -45,12 +45,14 @@ float taperAt(float u, float amt) {
 
 // brushkit stroke.py `_profile`: swell in over taperStart, lift off over
 // taperEnd, never thinner than tipMin, optional pressure belly.
-float bkProfile(float u) {
+// `tv` is the stroke's taper variation in [-1, 1] (mark library `variety`).
+float bkProfile(float u, float tv) {
     float p = 1.0;
-    if (ST_TAPER_START > 0.0)
-        p = min(p, ST_TIP_MIN + (1.0 - ST_TIP_MIN) * smoothstep(0.0, ST_TAPER_START, u));
-    if (ST_TAPER_END > 0.0)
-        p = min(p, ST_TIP_MIN + (1.0 - ST_TIP_MIN) * smoothstep(0.0, ST_TAPER_END, 1.0 - u));
+    float ts = ST_TAPER_START * (1.0 + 0.7 * tv);
+    float te = ST_TAPER_END * (1.0 - 0.7 * tv);
+    float tmin = clamp(ST_TIP_MIN * (1.0 - 0.5 * abs(tv)), 0.02, 1.0);
+    if (ts > 0.0) p = min(p, tmin + (1.0 - tmin) * smoothstep(0.0, ts, u));
+    if (te > 0.0) p = min(p, tmin + (1.0 - tmin) * smoothstep(0.0, te, 1.0 - u));
     if (ST_SWELL != 0.0) p *= 1.0 + ST_SWELL * sin(3.14159265 * u);
     return p;
 }
@@ -90,11 +92,36 @@ void main() {
         // The ribbon is widened past the nominal edge so ragged edges, soft
         // edges and a flat brush's uneven bristle ends have geometry to live
         // in; vNorm is rescaled so |vNorm| == 1 is still the nominal edge.
-        float wScale = ST_WIDTH_SCALE * layerB().x;
-        rEff = max(radius * wScale * bkProfile(u), 0.3);
+        uint th = h.layerTex >> 16;
+        int mark = strokeMark(th);
+        vec4 var = strokeVariation(th);
+        float wScale = ST_WIDTH_SCALE * layerB().x * (1.0 + 0.35 * var.x);
+        float prof = bkProfile(u, var.y);
+        if (mark == MARK_STAMP) prof = 1.0;     // the image carries its own taper
+        if (mark == MARK_NIB) {
+            // Broad-nib pen: width is the nib's projection across the travel
+            // direction, so the same stroke goes hairline-thin and full-bodied
+            // as it turns.
+            float a = radians(ST_NIB_ANGLE);
+            float proj = abs(tang.x * sin(a) - tang.y * cos(a));
+            prof *= mix(0.12, 1.0, proj);
+        }
+        rEff = max(radius * wScale * prof, 0.3);
         float rMax = radius * wScale;
-        ext = 1.0 + ST_EDGE_ROUGH + (ST_EDGE_SOFT + 1.5) / max(rEff, 0.5);
-        capPush = rMax * (max(ST_CAP_FRAC, 1.0) + ST_END_JAG + ST_EDGE_ROUGH) + ST_EDGE_SOFT + 1.5;
+        // Room outside the nominal edge: ragged edges, soft edges, and for the
+        // library's marks stipple dabs that wander off the line and spatter.
+        float spill = ST_SPATTER * 2.2;
+        if (mark == MARK_STIPPLE || mark == MARK_SPONGE) spill += 0.45;
+        if (mark == MARK_WASH) spill += 0.3;
+        ext = 1.0 + ST_EDGE_ROUGH + spill + (ST_EDGE_SOFT + 1.5) / max(rEff, 0.5);
+        capPush = rMax * (max(ST_CAP_FRAC, 1.0) + ST_END_JAG + ST_EDGE_ROUGH + spill) + ST_EDGE_SOFT + 1.5;
+        if (ST_WOBBLE > 0.0) {
+            // A hand that does not follow the guide exactly: the centreline
+            // wanders, both ribbon vertices together, so the mark stays whole.
+            float wl = max(ST_WOBBLE_LEN, 0.5) * 2.0 * rMax;
+            float w = gnoise(vec2(arc / wl + float(th & 255u) * 0.37, float(th >> 8) * 0.29), markSeed(th));
+            p += nrm * (ST_WOBBLE * rMax * w);
+        }
     } else {
         float taper = (TEX_STRENGTH > 0.0) ? taperAt(u, clamp(TEX_TAPER, 0.0, 1.0)) : 1.0;
         rEff = radius * taper;

@@ -12,7 +12,28 @@ layout(std140, binding = 1) uniform Style {
     vec4 bkPal[16];
     vec4 bkLayerA[8];   // impasto x, dryout +, edge softness x, darkest value painted
     vec4 bkLayerB[8];   // width x, colour value x, field rotation, dry tooth +
+    vec4 bkMark[6];     // mark library (src/style.h, m0..m5)
 };
+
+#define ST_MARK           bkMark[0].x
+#define ST_MARK_ALT       bkMark[0].y
+#define ST_MARK_ALT_MIX   bkMark[0].z
+#define ST_VARIETY        bkMark[0].w
+#define ST_WOBBLE         bkMark[1].x
+#define ST_WOBBLE_LEN     bkMark[1].y
+#define ST_NIB_ANGLE      bkMark[1].z
+#define ST_MARK_DETAIL    bkMark[1].w
+#define ST_LOAD_SHIFT     bkMark[2].x
+#define ST_LOAD_HUE       bkMark[2].y
+#define ST_SPATTER        bkMark[2].z
+#define ST_SPATTER_SIZE   bkMark[2].w
+#define ST_STAMP_MASK     bkMark[5].x
+#define ST_STAMP_SHADE    bkMark[5].y
+#define ST_STAMP_RELIEF   bkMark[5].z
+#define ST_STAMP_LOADED   bkMark[5].w
+
+const int MARK_BRISTLE = 0, MARK_NIB = 1, MARK_DOUBLE = 2, MARK_RAKE = 3,
+          MARK_SPONGE = 4, MARK_KNIFE = 5, MARK_STIPPLE = 6, MARK_WASH = 7, MARK_STAMP = 8;
 
 #define ST_ENABLED        bk[0].x
 #define ST_BRUSHMODEL     bk[0].y
@@ -141,6 +162,30 @@ layout(std140, binding = 1) uniform Style {
 int  bkLayer()  { return clamp(int(CUR_LAYER + 0.5), 0, 7); }
 vec4 layerA()   { return bkLayerA[bkLayer()]; }
 vec4 layerB()   { return bkLayerB[bkLayer()]; }
+
+// --- mark library: per-stroke choices --------------------------------------
+// Both stroke.vert and stroke.frag call these with the stroke's 15-bit seed
+// hash, so the two stages always agree on a stroke's mark and its variation.
+// The hash is position-seeded (seeds.comp), so a video's strokes keep them.
+uint markSeed(uint texHash) { return hashU(texHash * 2246822519u + uint(bkLayer()) * 3266489917u + 0x6d4bu); }
+
+int strokeMark(uint texHash) {
+    float lm = bkMark[3 + bkLayer() / 4][bkLayer() % 4];
+    int m = int((lm >= 0.0 ? lm : ST_MARK) + 0.5);
+    if (ST_MARK_ALT >= 0.0 && ST_MARK_ALT_MIX > 0.0 &&
+        hash01(markSeed(texHash) ^ 0xa17u) < ST_MARK_ALT_MIX)
+        m = int(ST_MARK_ALT + 0.5);
+    return clamp(m, 0, 8);
+}
+
+// Per-stroke variation, each in [-1, 1] scaled by `variety`:
+// x width, y taper, z texture (bristles / roughness), w opacity.
+vec4 strokeVariation(uint texHash) {
+    if (ST_VARIETY <= 0.0) return vec4(0.0);
+    uint h = markSeed(texHash);
+    return ST_VARIETY * vec4(hash01(h ^ 0x11u), hash01(h ^ 0x23u),
+                             hash01(h ^ 0x37u), hash01(h ^ 0x4bu)) * 2.0 - ST_VARIETY;
+}
 
 bool styleOn() { return ST_ENABLED > 0.5; }
 bool brushkitBrush() { return ST_ENABLED > 0.5 && ST_BRUSHMODEL > 0.5; }

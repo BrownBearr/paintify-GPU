@@ -1,5 +1,6 @@
 #include "pipeline.h"
 #include "brush_atlas.h"
+#include "brush_stamps.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,6 +38,7 @@ enum : GLuint {
     UNIT_F = 6,        // previous canvas, for flow advection
     UNIT_TOOTH = 7,    // brushkit: support tooth
     UNIT_SNAP = 8,     // brushkit: canvas snapshot for pickup / smear
+    UNIT_STAMP = 9,    // mark library: stamp brush images
 };
 
 // Uniform-buffer binding of the brushkit style block (Params is 0).
@@ -110,6 +112,8 @@ void Pipeline::shutdown() {
                      m_toothTex, m_finalTex, m_postTmpTex, m_snapTex, m_flatTex};
     glDeleteTextures(23, texs);
     glDeleteTextures(2, m_srcRefTex);
+    if (m_stampTex) glDeleteTextures(1, &m_stampTex);
+    m_stampTex = 0;
     if (m_canvasFbo) glDeleteFramebuffers(1, &m_canvasFbo);
     if (m_srcFbo) glDeleteFramebuffers(1, &m_srcFbo);
     if (m_finalFbo) glDeleteFramebuffers(1, &m_finalFbo);
@@ -271,6 +275,10 @@ bool Pipeline::setSource(const unsigned char* rgba, int w, int h) {
 
 void Pipeline::uploadStyle(float time) {
     m_style.time = time;
+    // Built on first use so the loaded-image count is known before the
+    // style block that carries it is uploaded.
+    if (!m_stampTex) buildStamps();
+    m_style.stampLoaded = float(m_stampLoaded);
     glNamedBufferSubData(m_styleUbo, 0, sizeof(StyleParams), &m_style);
     glBindBufferBase(GL_UNIFORM_BUFFER, BIND_STYLE_UBO, m_styleUbo);
 }
@@ -433,6 +441,26 @@ void Pipeline::runPost() {
                         GL_FRAMEBUFFER_BARRIER_BIT);
     }
     m_outputIsFinal = true;
+}
+
+int Pipeline::buildStamps(const std::string& dir) {
+    stamps::StampArray a = stamps::build(dir.empty() ? stamps::defaultDir() : dir);
+    if (m_stampTex) glDeleteTextures(1, &m_stampTex);
+    glCreateTextures(GL_TEXTURE_2D_ARRAY, 1, &m_stampTex);
+    glTextureStorage3D(m_stampTex, 1, GL_RG16F, stamps::W, stamps::H, a.layers);
+    glTextureSubImage3D(m_stampTex, 0, 0, 0, 0, stamps::W, stamps::H, a.layers, GL_RG, GL_FLOAT,
+                        a.data.data());
+    // A stamp is one whole stroke, so both axes clamp; every stamp keeps an
+    // empty margin, which is what the clamp then repeats.
+    glTextureParameteri(m_stampTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTextureParameteri(m_stampTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTextureParameteri(m_stampTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTextureParameteri(m_stampTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    // Per-group counts packed into one float for the style block: strokes,
+    // dabs, splats in bytes 0..2 (each at most MAX_LOADED < 256).
+    m_stampLoaded = a.groupCount[0] + 256 * a.groupCount[1] + 65536 * a.groupCount[2];
+    m_stampNames = a.loadedNames;
+    return a.loaded;
 }
 
 void Pipeline::buildBrushTiles(const std::vector<float>& radii, float bristleDensity) {
@@ -910,6 +938,7 @@ void Pipeline::repaintFromPool(const TuningParams& p, const RenderConfig& cfg,
     glBindTextureUnit(UNIT_BRUSH, m_brushTex);
     glBindTextureUnit(UNIT_TOOTH, m_toothTex);
     glBindTextureUnit(UNIT_SNAP, m_snapTex);
+    glBindTextureUnit(UNIT_STAMP, m_stampTex);
     glBindVertexArray(m_vao);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, m_indirectBuf);
     glDrawArraysIndirect(GL_TRIANGLE_STRIP, nullptr);
@@ -1392,6 +1421,7 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
             glBindTextureUnit(UNIT_BRUSH, m_brushTex);
             glBindTextureUnit(UNIT_TOOTH, m_toothTex);
             glBindTextureUnit(UNIT_SNAP, m_snapTex);
+            glBindTextureUnit(UNIT_STAMP, m_stampTex);
             glBindVertexArray(m_vao);
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, m_indirectBuf);
             glDrawArraysIndirect(GL_TRIANGLE_STRIP, nullptr);
