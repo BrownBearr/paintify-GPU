@@ -72,7 +72,6 @@ void base(TuningParams& p, RenderConfig& cfg, StyleParams& st) {
     st.brushModel = 1.f;
     st.groundMode = 1.f;
     st.finish = 1.f;
-    st.temporalRefresh = 0.05f;   // video: renew carried paint ~every 20 frames
     p.jitterHue = p.jitterSat = p.jitterVal = 0.f;
     p.sizeJitter = 0.15f;
     p.angleJitter = 0.f;

@@ -401,27 +401,14 @@ iterations in every layer, and most in the finest layer where the plain Sobel
 field is noisiest: 0.83 -> 0.95 at three iterations, against 0.96 -> 0.98 for
 the heavily blurred coarse layer. Numbers and method in `docs/etf.md`.
 
-### Optical flow advection (`--flow`, `shaders/flow.comp`)
+### Video motion (`--temporal-diff`, `--settle`, `shaders/canvas.comp` pass 2)
 
-Pyramidal Lucas-Kanade, used by the temporal path to carry the painting along
-the motion. Without it, `--temporal-diff` does nothing useful on a moving
-camera: every pixel changes, so every cell repaints. Measured on a synthetic pan
-with exactly known displacement, there is **no threshold at which the no-flow
-path is stable** — raising it makes matters worse, because the paint freezes in
-place while the content moves out from under it. With flow the same knob works,
-4.8x better at matched settings.
-
-What it advects is the **canvas, not a stroke list**: this architecture carries
-an image between frames, not strokes, so nothing here re-orients a stroke or
-moves it as an object. `SBR_SLAB` in `params.h` is vestigial and does not
-describe the implementation.
-
-The cost of advecting an image is resampling, every frame the paint survives, and
-it compounds invisibly: bilinear warping destroyed 89% of the painting's
-sharpness over eleven frames while every frame-to-frame stability number looked
-excellent. Catmull-Rom resampling and an exact-copy fast path for unmoved pixels
-bring that back to 44% retained, and make a still camera exactly lossless.
-Sustained motion still softens the painting. `docs/flow.md` has the tables.
+Paint never moves between frames. This replaces the Lucas-Kanade advection
+that used to warp the whole canvas along the optical flow every frame: paint
+that survived several frames was bent, stretched and resampled again each time,
+and moving footage read as liquid. `docs/motion.md` has the model and the
+before/after measurements. `shaders/flow.comp` and `Pipeline::computeFlow` are
+no longer called.
 
 ## Not ported
 
@@ -429,12 +416,10 @@ Palette quantisation (`buildPalette`), the salience and manual detail maps
 (`computeSalience`, `buildDetailMap`), and the Litwinowicz / Haeberli / pencil /
 neural algorithms. `paintHertzmann` only.
 
-Temporal coherence follows the web's rule by default — a cell keeps last frame's
-paint unless its source moved by more than `frameDiffThreshold`. `--flow` adds
-Lucas-Kanade advection *on top of* that rule rather than replacing it: the
-carried canvas is warped along the motion first, so the threshold test asks
-whether the subject changed rather than whether the pixel did. At `--flow 0` the
-behaviour is the web's, unchanged.
+Temporal coherence: each pixel keeps the source colour it was last settled
+against plus a repaint budget. A change above `frameDiffThreshold` refills the
+budget to `settleFrames`; cells with budget left are painted over in place,
+cells without it are copied untouched. See `docs/motion.md`.
 
 ---
 
@@ -475,7 +460,7 @@ The canvas is the painting's state. `error.comp`, `trace.comp` and the next vide
 | seeds | `styleColor()`, the value gate, the per-layer darkest-value gate, and the per-layer value multiplier |
 | raster | The brushkit model in `stroke.frag`. Height is blended with `ONE, ONE_MINUS_SRC_ALPHA` so `.a = flatten * coverage` levels old relief. Units 7/8 are tooth and snapshot |
 | after relax | Legacy `impasto.comp` is skipped when the style has its own finish. `runPost()`: smear or wash → `finish.comp` → `post.comp` overlays |
-| temporal | Exposed borders (flow-warped UV outside the frame) get a fresh lay-in and diff = 255. `temporalRefresh` repaints a hash-scattered fraction of unchanged cells each frame |
+| temporal | Nothing style-specific. Settled cells are never repainted (`temporalRefresh` is retired) |
 
 ## Per-layer roles
 
@@ -498,6 +483,6 @@ brushkit paints a style in several passes with different brushes. Here each Hert
 ```
 build\paintify.exe --headless --in assets\sample.jpg --style none --out a.png
 build\paintify.exe --headless --in <scene> --style <name> --out b.png    # each style
-build\paintify.exe --video in.mp4 --out o.mp4 --style turner --temporal-diff 12 --flow 4
+build\paintify.exe --video in.mp4 --out o.mp4 --style turner --temporal-diff 12 --settle 24
 build\paintify.exe --in in.mp4 --style turner --play                     # GUI realtime, logs fps
 ```
