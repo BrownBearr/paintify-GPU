@@ -94,8 +94,11 @@ struct Options {
     float temporalDiff = NAN;
     int relax = -1, relaxSubs = 0;
     int etf = -1;
+    int settle = 0;
     int flow = -1, flowIters = 0;
     float freshPaint = NAN;
+    std::string motion;
+
     float etfRadius = NAN;
     float relaxArea = NAN, relaxMove = NAN, relaxCands = NAN, relaxRemove = NAN;
     bool relaxLog = false;
@@ -168,21 +171,23 @@ void usage() {
         "  --no-audio              drop the input's audio track\n"
         "  --suffix <s>            batch output suffix (default _painted)\n"
         "  --format <ext>          batch output format: png | jpg | bmp | tga\n"
-        "  --temporal-diff <f>     per-cell source change needed to repaint\n"
-        "                          (0..255). 0 paints every frame from scratch,\n"
-        "                          which makes strokes shimmer; 12 is a good\n"
-        "                          start for video.\n"
-        "  --flow <n>              pyramidal Lucas-Kanade levels for temporal\n"
-        "                          advection. Carries the painting along the\n"
-        "                          motion instead of leaving it pinned to the\n"
-        "                          pixel grid, which is what --temporal-diff\n"
-        "                          alone cannot fix on a moving camera. 0 (the\n"
-        "                          default) is the web version's behaviour; 4\n"
-        "                          tracks roughly 32 px/frame. Needs\n"
-        "                          --temporal-diff > 0 to do anything.\n"
-        "  --flow-iters <n>        LK refinements per level (default 3)\n"
-        "  --fresh-paint <f>       0..1 anti-smear: repaint moving areas each\n"
-        "                          frame instead of warping old paint (default 0)\n"
+        "  --temporal-diff <f>     source change (0..255, max channel) that\n"
+        "                          reopens a pixel for new strokes. 0 paints\n"
+        "                          every frame from scratch, which makes strokes\n"
+        "                          shimmer; 12 is a good start for video.\n"
+        "  --motion <m>            how paint follows video motion:\n"
+        "                          inplace (default) never moves paint; changed\n"
+        "                          areas are repainted over the old paint.\n"
+        "                          flow is the classic model: paint is warped\n"
+        "                          along optical flow (--flow, --fresh-paint).\n"
+        "  --settle <n>            inplace: frames a changed area keeps being\n"
+        "                          repainted before it is left alone (default 24)\n"
+        "  --flow <n>              flow: Lucas-Kanade pyramid levels (4 tracks\n"
+        "                          ~32 px/frame). Implies --motion flow.\n"
+        "  --flow-iters <n>        flow: LK refinements per level (default 3)\n"
+        "  --fresh-paint <f>       flow: 0..1 anti-smear, repaint fast-moving\n"
+        "                          areas each frame. Implies --motion flow.\n"
+        "  --flow-log              per-frame motion statistics\n"
         "  --passes <n>            painting passes per layer (default 8). The web\n"
         "                          version paints one stroke at a time and each\n"
         "                          stroke sees the last one's paint, which is what\n"
@@ -224,6 +229,8 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--passes")          o.passes = atoi(next(i));
         else if (a == "--relax")           o.relax = atoi(next(i));
         else if (a == "--etf")             o.etf = atoi(next(i));
+        else if (a == "--settle")          o.settle = atoi(next(i));
+        else if (a == "--motion")          o.motion = next(i);
         else if (a == "--flow")            o.flow = atoi(next(i));
         else if (a == "--flow-iters")      o.flowIters = atoi(next(i));
         else if (a == "--etf-radius")      o.etfRadius = std::strtof(next(i), nullptr);
@@ -318,9 +325,17 @@ void applyOverrides(const Options& o, TuningParams& p, RenderConfig& cfg,
     set(p.opacityJitter, o.opacityJitter);
     set(p.frameDiffThreshold, o.temporalDiff);
     if (o.etf >= 0) cfg.etfIterations = o.etf;
+    if (o.settle > 0) cfg.settleFrames = std::min(o.settle, 600);
     if (o.flow >= 0) cfg.flowLevels = o.flow;
     if (o.flowIters > 0) cfg.flowIterations = o.flowIters;
     if (!std::isnan(o.freshPaint)) cfg.freshPaint = std::clamp(o.freshPaint, 0.f, 1.f);
+    // The flow options only mean anything to the classic model, so asking for
+    // them selects it unless --motion says otherwise.
+    if (o.flow > 0 || !std::isnan(o.freshPaint)) cfg.motionModel = MotionModel::Flow;
+    if (o.motion == "flow" || o.motion == "classic") cfg.motionModel = MotionModel::Flow;
+    else if (o.motion == "inplace" || o.motion == "settle") cfg.motionModel = MotionModel::InPlace;
+    else if (!o.motion.empty())
+        fprintf(stderr, "note  : unknown --motion %s (inplace | flow)\n", o.motion.c_str());
     set(p.etfRadius, o.etfRadius);
     if (o.relax >= 0) cfg.relaxIterations = o.relax;
     if (o.relaxSubs > 0) cfg.relaxSubPasses = o.relaxSubs;
@@ -1125,8 +1140,8 @@ int main(int argc, char** argv) {
     std::vector<unsigned char> playFrame;
     double playT0 = 0.0, playFpsShown = 0.0, playFpsT = 0.0, playLogT = 0.0;
     int64_t playCount = 0, playFpsCount = 0;
-    // Live playback wants temporal coherence: paint carried along the flow,
-    // repainted where the subject changed. Switched on (visibly, in the panel
+    // Live playback wants temporal coherence: paint kept in place, repainted
+    // over where the subject changed. Switched on (visibly, in the panel
     // and the status bar) if the user has not set it up already.
     auto startPlay = [&]() -> bool {
         std::string perr;
@@ -1142,7 +1157,7 @@ int main(int argc, char** argv) {
             }
             temporal = true;
             if (params.frameDiffThreshold <= 0.f) params.frameDiffThreshold = 12.f;
-            if (cfg.flowLevels <= 0) cfg.flowLevels = 4;
+            if (cfg.motionModel == MotionModel::Flow && cfg.flowLevels <= 0) cfg.flowLevels = 4;
         }
         return true;
     };
@@ -1761,20 +1776,42 @@ int main(int argc, char** argv) {
             const float defDiff = 12.f;
             sf("Repaint sensitivity", &params.frameDiffThreshold, 1.f, 64.f, "%.0f", &defDiff,
                "Source change needed to repaint a cell. Lower = repaint more often.");
-            sf("Fresh paint on movement", &cfg.freshPaint, 0.f, 1.f, "%.2f", &kDefC.freshPaint,
-               "Repaints fast-moving areas each frame instead of dragging old paint along.");
-            if (ui::Disclosure("Advanced##video")) {
-                const int defLevels = kDefC.flowLevels, defIters = kDefC.flowIterations;
-                si("Motion tracking range", &cfg.flowLevels, 0, 6, &defLevels,
-                   "Pyramid levels for motion tracking. 0 = off; 4 tracks about 32 px per "
-                   "frame.");
-                ui::BeginDisabledWhy(cfg.flowLevels <= 0, "Set Motion tracking range above 0.");
-                si("Tracking accuracy", &cfg.flowIterations, 1, 6, &defIters);
-                ui::EndDisabledWhy();
-                if (cfg.flowLevels > 0 && pipe.msFlow() > 0.0) {
-                    char line[64];
-                    snprintf(line, sizeof(line), "Motion tracking %.2f ms", pipe.msFlow());
-                    ui::Text(ui::F.mono, ui::C.textTertiary, line);
+            {
+                static const char* const kMotion[] = {"Paint in place", "Classic flow"};
+                static const char* const kMotionTips[] = {
+                    "Paint never moves. Moving areas are repainted over the old "
+                    "paint until they settle.",
+                    "The original model: paint is dragged along the motion by "
+                    "optical flow."};
+                int m = int(cfg.motionModel);
+                if (ui::Segmented("##motion", kMotion, 2, &m, 0.f, 0.f, kMotionTips)) {
+                    cfg.motionModel = MotionModel(m);
+                    if (cfg.motionModel == MotionModel::Flow && cfg.flowLevels <= 0)
+                        cfg.flowLevels = 4;
+                    pipe.resetTemporal();
+                }
+            }
+            if (cfg.motionModel == MotionModel::InPlace) {
+                const int defSettle = kDefC.settleFrames;
+                si("Settle time", &cfg.settleFrames, 1, 120, &defSettle,
+                   "Frames a moving area keeps being painted over before it is left "
+                   "alone. Paint never slides with the motion.");
+            } else {
+                sf("Fresh paint on movement", &cfg.freshPaint, 0.f, 1.f, "%.2f", &kDefC.freshPaint,
+                   "Repaints fast-moving areas each frame instead of dragging old paint along.");
+                if (ui::Disclosure("Advanced##video")) {
+                    const int defLevels = 4, defIters = kDefC.flowIterations;
+                    si("Motion tracking range", &cfg.flowLevels, 0, 6, &defLevels,
+                       "Pyramid levels for motion tracking. 0 = off; 4 tracks about 32 px per "
+                       "frame.");
+                    ui::BeginDisabledWhy(cfg.flowLevels <= 0, "Set Motion tracking range above 0.");
+                    si("Tracking accuracy", &cfg.flowIterations, 1, 6, &defIters);
+                    ui::EndDisabledWhy();
+                    if (cfg.flowLevels > 0 && pipe.msFlow() > 0.0) {
+                        char line[64];
+                        snprintf(line, sizeof(line), "Motion tracking %.2f ms", pipe.msFlow());
+                        ui::Text(ui::F.mono, ui::C.textTertiary, line);
+                    }
                 }
             }
             ui::EndDisabledWhy();

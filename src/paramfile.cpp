@@ -101,6 +101,8 @@ bool save(const std::string& path, const TuningParams& p, const RenderConfig& cf
     f << "relax-iterations " << cfg.relaxIterations << "\n";
     f << "relax-subpasses " << cfg.relaxSubPasses << "\n";
     f << "etf-iterations " << cfg.etfIterations << "\n";
+    f << "motion " << (cfg.motionModel == MotionModel::Flow ? "flow" : "inplace") << "\n";
+    f << "settle-frames " << cfg.settleFrames << "\n";
     f << "flow-levels " << cfg.flowLevels << "\n";
     f << "flow-iterations " << cfg.flowIterations << "\n";
     f << "fresh-paint " << cfg.freshPaint << "\n\n";
@@ -223,6 +225,14 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
         }
         if (key == "etf-iterations") {
             if (cfg) cfg->etfIterations = std::max(0, atoi(value.c_str()));
+            continue;
+        }
+        if (key == "motion") {
+            if (cfg) cfg->motionModel = (value == "flow") ? MotionModel::Flow : MotionModel::InPlace;
+            continue;
+        }
+        if (key == "settle-frames") {
+            if (cfg) cfg->settleFrames = std::clamp(atoi(value.c_str()), 1, 600);
             continue;
         }
         if (key == "flow-levels") {

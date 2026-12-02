@@ -4,30 +4,54 @@ layout(local_size_x = 16, local_size_y = 16) in;
 #include "common.glsl"
 #include "style.glsl"
 
-// Canvas setup and the temporal source-difference map -- the small writes that
-// do not deserve a stage of their own.
+// Canvas setup and the temporal motion state -- the small writes that do not
+// deserve a stage of their own.
 //
 // Pass 0 is worker.js `applyUnderpaint` mode 'blur': the coarsest layer's
 // Gaussian reference becomes the starting canvas. The first version of this
 // renderer blitted the source at 1:1 instead (identical src/dst rects, so
 // GL_LINEAR was a straight copy), which left the sharp photograph showing
 // through every gap between strokes.
+//
+// Pass 2 is the video motion model. It replaces the optical-flow advection
+// this renderer used to do, which warped the whole painted canvas along the
+// motion every frame. Paint that survived several frames was bent, stretched
+// and resampled over and over, and moving footage read as liquid rather than
+// painted. The model here is the one in Maxime Heckel's painting9 demo
+// (r3f.maximeheckel.com/painting9): paint never moves. Each pixel keeps
+//
+//   rgb = the source colour it was last "settled" against
+//   a   = frames of repaint budget left
+//
+// When the source drifts more than FRAME_DIFF away from that reference, the
+// reference snaps to the new colour and the budget refills to uSettleFrames.
+// Otherwise the budget counts down. Comparing against the stored reference
+// rather than last frame means slow motion cannot sneak past the threshold
+// through many tiny steps. Pixels with budget left get new strokes painted
+// *over* the existing paint; pixels with none are left exactly as they are, so
+// a still background is bit-for-bit stable and a moving subject is repainted
+// the way a painter would, on top, until it settles.
 
 layout(binding = 0) uniform sampler2D uIn;        // pass 0: blurred source
-layout(binding = 1) uniform sampler2D uSrc;       // pass 2: current source
-layout(binding = 2) uniform sampler2D uPrevSrc;   // pass 2: previous source
-// Units 3 and 4 are already spoken for pipeline-wide (the temporal difference
-// map and the brush atlas), so the flow pair continues past them rather than
-// reusing numbers that mean something else in every other stage.
-layout(binding = 5) uniform sampler2D uFlow;       // backward flow, quarter res
-layout(binding = 6) uniform sampler2D uPrevCanvas; // pass 3: last frame's paint
+layout(binding = 1) uniform sampler2D uSrc;       // pass 2: current source (mipped)
 layout(rgba16f, binding = 0) uniform writeonly image2D uCanvas;
 layout(r16f, binding = 1) uniform writeonly image2D uDiff;
+layout(rgba16f, binding = 2) uniform image2D uMotion;   // pass 2: motion state
 
-uniform int  uPass;   // 0 = copy blurred source, 1 = flat fill, 2 = source diff,
-                      // 3 = advect the previous canvas along the flow
-uniform int  uUseFlow;  // pass 2: compare against the motion-compensated frame
-uniform float uFreshPaint; // pass 2: 0..1, wipe and repaint moving paint
+// Classic flow motion (passes 3 and 5). Units 3 and 4 are spoken for
+// pipeline-wide (the difference map and the brush atlas), so the flow pair
+// continues past them.
+layout(binding = 2) uniform sampler2D uPrevSrc;    // pass 5: previous source
+layout(binding = 5) uniform sampler2D uFlow;       // backward flow, quarter res
+layout(binding = 6) uniform sampler2D uPrevCanvas; // pass 3: last frame's paint
+uniform int  uUseFlow;     // pass 5: compare against the motion-compensated frame
+uniform float uFreshPaint; // pass 5: 0..1, wipe and repaint moving paint
+
+uniform int  uPass;   // 0 = copy blurred source, 1 = flat fill, 2 = motion state,
+                      // 3 = classic: advect the previous canvas along the flow,
+                      // 4 = brushkit ground, 5 = classic: source difference
+uniform int  uHasHistory;     // pass 2: 0 seeds the state from this frame
+uniform float uSettleFrames;  // pass 2: repaint budget granted by a change
 uniform vec3 uFill;
 
 // Where pixel `px` of this frame was in the previous one, in uv. With no flow
@@ -153,7 +177,7 @@ void main() {
         // carried into the next frame's warp and amplified.
         imageStore(uCanvas, px, vec4(clamp(sampleCatmullRom(uPrevCanvas, uvp),
                                            0.0, 1.0), 1.0));
-    } else {
+    } else if (uPass == 5) {
         // Mean absolute channel difference, the quantity worker.js thresholds
         // against frameDiffThreshold (which is on a 0..255 scale, so scale up).
         //
@@ -189,5 +213,35 @@ void main() {
             }
         }
         imageStore(uDiff, px, vec4(diff, 0.0, 0.0, 0.0));
+    } else {
+        // Mip 1 is a 2x2 box of the source: enough to stop codec grain and
+        // sensor noise from refilling the budget of a still shot, too little
+        // to hide real motion.
+        vec2 uv = (vec2(px) + 0.5) / IMG_SIZE;
+        vec3 cur = textureLod(uSrc, uv, 1.0).rgb;
+
+        vec3 ref = cur;
+        float remaining = 0.0;
+        // uDiff, read by error.comp and seeds.comp:
+        //   255 = changed this frame (the cell may force a coarse stroke)
+        //   1..128 = settling (strokes only where the Hertzmann error says so)
+        //   0 = settled (no strokes at all)
+        float state = 0.0;
+        if (uHasHistory != 0) {
+            vec4 prev = imageLoad(uMotion, px);
+            vec3 d = abs(cur - prev.rgb);
+            float change = max(d.r, max(d.g, d.b)) * 255.0;
+            if (change > FRAME_DIFF) {
+                remaining = uSettleFrames;
+                state = 255.0;
+            } else {
+                ref = prev.rgb;
+                remaining = max(prev.a - 1.0, 0.0);
+                if (remaining > 0.0)
+                    state = 1.0 + 127.0 * remaining / max(uSettleFrames, 1.0);
+            }
+        }
+        imageStore(uMotion, px, vec4(ref, remaining));
+        imageStore(uDiff, px, vec4(state, 0.0, 0.0, 0.0));
     }
 }

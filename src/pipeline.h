@@ -199,6 +199,8 @@ private:
     // Dense backward flow from the previous source frame to this one.
     // Leaves m_flowValid false (and the field untouched) when off.
     void computeFlow(const TuningParams& p, const RenderConfig& cfg);
+    // Advances (or, without history, seeds) the video motion state.
+    void updateMotionState(const TuningParams& p, const RenderConfig& cfg, bool history);
 
     // --- brushkit style stages -------------------------------------------
     bool styleOn() const { return m_style.enabled > 0.5f; }
@@ -244,6 +246,7 @@ private:
     bool m_flowValid = false;
     GLuint m_canvasTex = 0, m_heightTex = 0, m_canvasFbo = 0, m_srcFbo = 0;
     GLuint m_prevSrcTex = 0, m_prevCanvasTex = 0, m_underTex = 0;
+    GLuint m_motionTex = 0;   // video motion state, canvas.comp pass 2
     bool m_underValid = false;
     GLuint m_brushTex = 0;
 

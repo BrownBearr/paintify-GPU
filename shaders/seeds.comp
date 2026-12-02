@@ -78,23 +78,41 @@ bool place(ivec2 cell, out uint cellIdx, out ivec2 sp, out uint layer, out uint 
 
     Cell c = cells[cellIdx];
 
-    // worker.js: `if (meanErr <= effectiveThreshold && !isFirstLayer) continue`
-    // -- the coarsest layer always paints, so the canvas starts covered.
-    if (c.meanErr <= THRESHOLD && FIRST_LAYER < 0.5) return false;
+    if (uTemporal == 2) {
+        // Classic flow motion (RenderConfig::motionModel == Flow).
+        // worker.js: `if (meanErr <= effectiveThreshold && !isFirstLayer) continue`
+        // -- the coarsest layer always paints, so the canvas starts covered.
+        if (c.meanErr <= THRESHOLD && FIRST_LAYER < 0.5) return false;
+        sp = ivec2(int(c.best & 0xffffu), int(c.best >> 16));
+        sp = clamp(sp, ivec2(0), size - 1);
+        // A cell whose (motion-compensated) source barely moved keeps the
+        // advected paint. brushkit: a slow, hash-scattered refresh of
+        // unchanged cells renews carried paint before resampling softens it.
+        if (c.maxDiff < FRAME_DIFF) {
+            bool refresh = styleOn() && ST_REFRESH > 0.0 &&
+                hash01(cellIdx * 2654435761u ^ uint(FRAME) * 0x9e3779b9u ^ (layer + 7u) * 0x85ebca6bu) < ST_REFRESH;
+            if (!refresh) return false;
+        }
+    } else {
+        // Video motion state per cell (see canvas.comp pass 2): 0 = settled,
+        // 1..128 = settling, 255 = changed this frame. A settled cell keeps last
+        // frame's paint untouched -- nothing is placed there at all, which is what
+        // keeps a still background from boiling.
+        bool temporal = uTemporal != 0;
+        if (temporal && c.maxDiff <= 0.0) return false;
+        bool changed = !temporal || c.maxDiff >= 254.0;
 
-    sp = ivec2(int(c.best & 0xffffu), int(c.best >> 16));
-    sp = clamp(sp, ivec2(0), size - 1);
+        // worker.js: `if (meanErr <= effectiveThreshold && !isFirstLayer) continue`
+        // -- the coarsest layer always paints, so the canvas starts covered. On
+        // video, "always" applies only to cells whose source changed this frame:
+        // they get a fresh coarse stroke over the old paint, and every later frame
+        // of their budget only refines where the error is still above threshold,
+        // so a subject that stops moving settles instead of being repainted.
+        if (c.meanErr <= THRESHOLD && !(FIRST_LAYER > 0.5 && changed)) return false;
 
-    // Temporal coherence: a cell whose source barely moved keeps last frame's
-    // paint. This is worker.js's frameDiffThreshold rule.
-    if (uTemporal != 0 && c.maxDiff < FRAME_DIFF) {
-        // brushkit: a slow, hash-scattered refresh of unchanged cells, so paint
-        // carried along the flow is renewed before resampling can soften it.
-        // Strokes are position-seeded, so a refreshed cell repaints the same
-        // mark rather than a new one -- it renews without flickering.
-        bool refresh = styleOn() && ST_REFRESH > 0.0 &&
-            hash01(cellIdx * 2654435761u ^ uint(FRAME) * 0x9e3779b9u ^ (layer + 7u) * 0x85ebca6bu) < ST_REFRESH;
-        if (!refresh) return false;
+        sp = ivec2(int(c.best & 0xffffu), int(c.best >> 16));
+        sp = clamp(sp, ivec2(0), size - 1);
+
     }
 
     // brushkit value gate: ink styles leave the light half of the motif as

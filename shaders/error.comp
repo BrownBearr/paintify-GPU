@@ -27,7 +27,7 @@ struct Cell { float meanErr; uint best; float maxDiff; float pad; };
 layout(std430, binding = 0) restrict buffer CellBuf { Cell cells[]; };
 
 uniform int uPass;
-uniform int uTemporal;
+uniform int uTemporal;   // 0 off, 1 paint in place, 2 classic flow
 
 void pass0(ivec2 px) {
     vec3 ref = texelFetch(uRef, px, 0).rgb;
@@ -58,10 +58,30 @@ void pass1(ivec2 cell) {
             // the same scatter without a per-thread RNG.
             float j = e + hash01(uint(x * 73856093 ^ y * 19349663)) * 1e-3;
             if (j > best) { best = j; bestPx = ivec2(x, y); }
-            // worker.js takes the *max* source difference over the cell, not
-            // the mean: one moving edge inside a cell must repaint the cell.
+            // The *max* motion state over the cell, not the mean: one moving
+            // edge inside a cell must repaint the cell.
             if (uTemporal != 0) maxDiff = max(maxDiff, texelFetch(uDiff, ivec2(x, y), 0).r);
         }
+    }
+    // A stroke seeded in a moving cell can run a full stroke length (max
+    // length x step, step = radius) over the settled paint around it. Every
+    // settled cell within that reach of motion is opened too, but only as
+    // "settling" (error-gated, never forced), so paint a stroke spilled over a
+    // still background is corrected by the finer layers instead of being left
+    // behind as a pale or coloured trail. The search runs on mip 4 of the
+    // state map: values are >= 0, so a 16 px block's mean is non-zero exactly
+    // when some pixel in it is active.
+    if (uTemporal == 1 && maxDiff <= 0.0) {
+        float stepLen = max(1.0, floor(LAYER_RADIUS + 0.5));
+        int reach = int(ceil(MAX_STROKE_LEN * stepLen + LAYER_RADIUS));
+        ivec2 bmax = textureSize(uDiff, 4) - 1;
+        ivec2 b0 = clamp((c0 - reach) / 16, ivec2(0), bmax);
+        ivec2 b1 = clamp((c1 + reach) / 16, ivec2(0), bmax);
+        bool near = false;
+        for (int y = b0.y; y <= b1.y && !near; ++y)
+            for (int x = b0.x; x <= b1.x; ++x)
+                if (texelFetch(uDiff, ivec2(x, y), 4).r > 0.0) { near = true; break; }
+        if (near) maxDiff = 1.0;
     }
 
     uint gridW = uint((size.x + grid - 1) / grid);
