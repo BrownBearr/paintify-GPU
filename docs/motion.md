@@ -1,10 +1,21 @@
 # Video motion
 
-`--temporal-diff <t>` turns it on (the app's "Steady strokes"); `--settle <n>`
-(the "Settle time" slider, default 24) sets how long a changed area keeps being
-repainted. `--flow-log` prints how much of each frame is open to strokes.
+`--temporal-diff <t>` turns temporal mode on (the app's "Steady strokes").
+There are two motion models, picked with `--motion` or the switch in the
+Video motion panel:
 
-## Why the old model was replaced
+- **Paint in place** (`--motion inplace`, the default). Described below.
+  `--settle <n>` (the "Settle time" slider, default 24) sets how long a
+  changed area keeps being repainted.
+- **Classic flow** (`--motion flow`). The original model, unchanged: the
+  canvas is warped along Lucas-Kanade flow (`--flow`, default 4 in the app),
+  with the "Fresh paint on movement" anti-smear (`--fresh-paint`). It renders
+  identically to the build before paint in place was added. See `docs/flow.md`.
+  `--flow` or `--fresh-paint` on the command line select it.
+
+`--flow-log` prints per-frame motion statistics for either model.
+
+## Why paint in place is the default
 
 Temporal mode used to carry the painting between frames by warping the previous
 canvas along a pyramidal Lucas-Kanade flow field (`flow.comp`, `canvas.comp`

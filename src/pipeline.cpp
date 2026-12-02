@@ -796,7 +796,63 @@ void Pipeline::layUnderpaint(TuningParams& p, const RenderConfig& cfg,
         return;
     }
 
-    if (temporal) {
+    if (temporal && cfg.motionModel == MotionModel::Flow) {
+        // Classic flow motion. brushkit: exposed borders take a fresh lay-in of this frame, so the
+        // coarsest blur has to exist before the advection pass reads it.
+        // Fresh paint needs the same lay-in for the pixels it wipes.
+        if ((styleOn() && m_flowValid) || cfg.freshPaint > 0.f) {
+            buildReference(p, radii[0]);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+        // Start from the previous frame's paint and repaint only what moved.
+        m_canvasProg.use();
+        glBindTextureUnit(UNIT_A, m_refTex);
+        glBindTextureUnit(UNIT_E, m_flowTex);
+
+        if (m_flowValid) {
+            // Advect the paint along the flow first, so "what moved" is asked
+            // of the subject rather than of the pixel grid.
+            glUniform1i(m_canvasProg.uniform("uPass"), 3);
+            glBindTextureUnit(UNIT_F, m_prevCanvasTex);
+            glBindImageTexture(0, m_canvasTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+            glDispatchCompute(gxi, gyi, 1);
+            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+        } else {
+            glCopyImageSubData(m_prevCanvasTex, GL_TEXTURE_2D, 0, 0, 0, 0,
+                               m_canvasTex, GL_TEXTURE_2D, 0, 0, 0, 0, m_w, m_h, 1);
+        }
+
+        glUniform1i(m_canvasProg.uniform("uPass"), 5);
+        glUniform1i(m_canvasProg.uniform("uUseFlow"), m_flowValid ? 1 : 0);
+        glUniform1f(m_canvasProg.uniform("uFreshPaint"), std::clamp(cfg.freshPaint, 0.f, 1.f));
+        glBindImageTexture(0, m_canvasTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+        glBindTextureUnit(UNIT_B, m_srcTex);
+        glBindTextureUnit(UNIT_C, m_prevSrcTex);
+        glBindImageTexture(1, m_diffTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
+        glDispatchCompute(gxi, gyi, 1);
+
+        if (m_logFlow) {
+            // What the cells are actually gated on. seeds.comp skips a cell
+            // when the *maximum* difference inside it is below the threshold,
+            // so the mean alone does not say whether anything will be skipped
+            // -- hence the percentiles.
+            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+            std::vector<float> d(size_t(m_w) * m_h);
+            glGetTextureImage(m_diffTex, 0, GL_RED, GL_FLOAT,
+                              GLsizei(d.size() * sizeof(float)), d.data());
+            double sum = 0.0;
+            for (float v : d) sum += v;
+            std::vector<float> s = d;
+            auto pct = [&](double q) {
+                size_t k = size_t(q * double(s.size() - 1));
+                std::nth_element(s.begin(), s.begin() + k, s.end());
+                return s[k];
+            };
+            const float p99 = pct(0.99), p999 = pct(0.999);
+            printf("  diff: mean %.2f  p99 %.2f  p99.9 %.2f  (threshold %.0f)\n",
+                   sum / double(d.size()), p99, p999, p.frameDiffThreshold);
+        }
+    } else if (temporal) {
         // Start from the previous frame's paint, in place. Paint is never
         // warped or resampled between frames (see canvas.comp pass 2 for why),
         // so a still region is carried forward exactly.
@@ -1052,10 +1108,11 @@ bool Pipeline::renderIfChanged(const TuningParams& base, const RenderConfig& cfg
     key = fnv(key, &st, sizeof(st));
     key = fnv(key, cfg.radii.data(), cfg.radii.size() * sizeof(float));
     const int ints[] = {int(cfg.underpaint), cfg.passesPerLayer, cfg.relaxIterations,
-                        cfg.etfIterations, cfg.settleFrames,
+                        cfg.etfIterations, cfg.settleFrames, int(cfg.motionModel),
+                        cfg.flowLevels, cfg.flowIterations,
                         cfg.relaxSubPasses, int(cfg.layerSpecs.size())};
     key = fnv(key, ints, sizeof(ints));
-    const float flts[] = {cfg.bristleDensity};
+    const float flts[] = {cfg.bristleDensity, cfg.freshPaint};
     key = fnv(key, flts, sizeof(flts));
     key = fnv(key, cfg.layerSpecs.data(), cfg.layerSpecs.size() * sizeof(LayerSpec));
 
@@ -1139,9 +1196,12 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
     }
 
     // --- canvas setup ----------------------------------------------------
-    // Video paint is no longer advected along optical flow: warping the
-    // canvas every frame is what made motion smear (see canvas.comp pass 2).
-    m_flowValid = false;
+    // Only the classic Flow motion model advects paint, so only it needs the
+    // flow, and it has to exist before the underpaint that consumes it.
+    const bool flowMotion = cfg.motionModel == MotionModel::Flow;
+    if (useTemporal && flowMotion && !strokesOff) computeFlow(p, cfg);
+    else m_flowValid = false;
+    const int temporalMode = useTemporal ? (flowMotion ? 2 : 1) : 0;
 
     m_tRef.begin();
     const bool styleGround = style && (m_style.groundMode > 0.5f || m_style.watercolor > 0.f);
@@ -1266,7 +1326,7 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         m_error.use();
         glUniform1i(m_error.uniform("uPass"), 0);
-        glUniform1i(m_error.uniform("uTemporal"), useTemporal ? 1 : 0);
+        glUniform1i(m_error.uniform("uTemporal"), temporalMode);
         glBindTextureUnit(UNIT_A, m_refTex);
         glBindTextureUnit(UNIT_B, m_canvasTex);
         glBindImageTexture(0, m_errTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
@@ -1327,7 +1387,7 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
             ensureTileCapacity(tilesX * tilesY);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, BIND_SEED_TILES, m_tileBuf);
             m_seeds.use();
-            glUniform1i(m_seeds.uniform("uTemporal"), useTemporal ? 1 : 0);
+            glUniform1i(m_seeds.uniform("uTemporal"), temporalMode);
             glUniform1ui(m_seeds.uniform("uWgCount"), tilesX * tilesY);
             glUniform1ui(m_seeds.uniform("uTileStride"), coprimeStride(tilesX * tilesY));
             glBindTextureUnit(UNIT_A, m_refTex);
@@ -1422,7 +1482,7 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
 
     // A frame painted from scratch seeds the motion state from its own
     // source, so the next frame of a video starts settled.
-    if (!useTemporal || strokesOff) updateMotionState(p, cfg, /*history=*/false);
+    if (!flowMotion && (!useTemporal || strokesOff)) updateMotionState(p, cfg, /*history=*/false);
 
     // Keep this frame's canvas for the next temporal frame.
     glCopyImageSubData(m_canvasTex, GL_TEXTURE_2D, 0, 0, 0, 0,

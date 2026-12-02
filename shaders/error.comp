@@ -27,7 +27,7 @@ struct Cell { float meanErr; uint best; float maxDiff; float pad; };
 layout(std430, binding = 0) restrict buffer CellBuf { Cell cells[]; };
 
 uniform int uPass;
-uniform int uTemporal;
+uniform int uTemporal;   // 0 off, 1 paint in place, 2 classic flow
 
 void pass0(ivec2 px) {
     vec3 ref = texelFetch(uRef, px, 0).rgb;
@@ -71,7 +71,7 @@ void pass1(ivec2 cell) {
     // behind as a pale or coloured trail. The search runs on mip 4 of the
     // state map: values are >= 0, so a 16 px block's mean is non-zero exactly
     // when some pixel in it is active.
-    if (uTemporal != 0 && maxDiff <= 0.0) {
+    if (uTemporal == 1 && maxDiff <= 0.0) {
         float stepLen = max(1.0, floor(LAYER_RADIUS + 0.5));
         int reach = int(ceil(MAX_STROKE_LEN * stepLen + LAYER_RADIUS));
         ivec2 bmax = textureSize(uDiff, 4) - 1;

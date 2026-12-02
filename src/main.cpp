@@ -95,6 +95,9 @@ struct Options {
     int relax = -1, relaxSubs = 0;
     int etf = -1;
     int settle = 0;
+    int flow = -1, flowIters = 0;
+    float freshPaint = NAN;
+    std::string motion;
 
     float etfRadius = NAN;
     float relaxArea = NAN, relaxMove = NAN, relaxCands = NAN, relaxRemove = NAN;
@@ -172,10 +175,19 @@ void usage() {
         "                          reopens a pixel for new strokes. 0 paints\n"
         "                          every frame from scratch, which makes strokes\n"
         "                          shimmer; 12 is a good start for video.\n"
-        "  --settle <n>            frames a changed area keeps being repainted\n"
-        "                          over its old paint before it is left alone\n"
-        "                          (default 24). Paint never moves between frames.\n"
-        "  --flow-log              print how much of each frame is repainting\n"
+        "  --motion <m>            how paint follows video motion:\n"
+        "                          inplace (default) never moves paint; changed\n"
+        "                          areas are repainted over the old paint.\n"
+        "                          flow is the classic model: paint is warped\n"
+        "                          along optical flow (--flow, --fresh-paint).\n"
+        "  --settle <n>            inplace: frames a changed area keeps being\n"
+        "                          repainted before it is left alone (default 24)\n"
+        "  --flow <n>              flow: Lucas-Kanade pyramid levels (4 tracks\n"
+        "                          ~32 px/frame). Implies --motion flow.\n"
+        "  --flow-iters <n>        flow: LK refinements per level (default 3)\n"
+        "  --fresh-paint <f>       flow: 0..1 anti-smear, repaint fast-moving\n"
+        "                          areas each frame. Implies --motion flow.\n"
+        "  --flow-log              per-frame motion statistics\n"
         "  --passes <n>            painting passes per layer (default 8). The web\n"
         "                          version paints one stroke at a time and each\n"
         "                          stroke sees the last one's paint, which is what\n"
@@ -218,10 +230,9 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--relax")           o.relax = atoi(next(i));
         else if (a == "--etf")             o.etf = atoi(next(i));
         else if (a == "--settle")          o.settle = atoi(next(i));
-        else if (a == "--flow" || a == "--flow-iters") {
-            next(i);
-            fprintf(stderr, "note  : %s is retired; video paint is no longer advected\n", a.c_str());
-        }
+        else if (a == "--motion")          o.motion = next(i);
+        else if (a == "--flow")            o.flow = atoi(next(i));
+        else if (a == "--flow-iters")      o.flowIters = atoi(next(i));
         else if (a == "--etf-radius")      o.etfRadius = std::strtof(next(i), nullptr);
         else if (a == "--relax-subpasses") o.relaxSubs = atoi(next(i));
         else if (a == "--relax-area")      o.relaxArea = std::strtof(next(i), nullptr);
@@ -269,10 +280,7 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--angle-jitter")    o.angleJitter = std::strtof(next(i), nullptr);
         else if (a == "--opacity-jitter")  o.opacityJitter = std::strtof(next(i), nullptr);
         else if (a == "--temporal-diff")   o.temporalDiff = std::strtof(next(i), nullptr);
-        else if (a == "--fresh-paint") {
-            next(i);
-            fprintf(stderr, "note  : --fresh-paint is retired; see --settle\n");
-        }
+        else if (a == "--fresh-paint")     o.freshPaint = std::strtof(next(i), nullptr);
         else if (a == "--underpaint") {
             const std::string m = next(i);
             o.haveUnderpaint = true;
@@ -318,6 +326,16 @@ void applyOverrides(const Options& o, TuningParams& p, RenderConfig& cfg,
     set(p.frameDiffThreshold, o.temporalDiff);
     if (o.etf >= 0) cfg.etfIterations = o.etf;
     if (o.settle > 0) cfg.settleFrames = std::min(o.settle, 600);
+    if (o.flow >= 0) cfg.flowLevels = o.flow;
+    if (o.flowIters > 0) cfg.flowIterations = o.flowIters;
+    if (!std::isnan(o.freshPaint)) cfg.freshPaint = std::clamp(o.freshPaint, 0.f, 1.f);
+    // The flow options only mean anything to the classic model, so asking for
+    // them selects it unless --motion says otherwise.
+    if (o.flow > 0 || !std::isnan(o.freshPaint)) cfg.motionModel = MotionModel::Flow;
+    if (o.motion == "flow" || o.motion == "classic") cfg.motionModel = MotionModel::Flow;
+    else if (o.motion == "inplace" || o.motion == "settle") cfg.motionModel = MotionModel::InPlace;
+    else if (!o.motion.empty())
+        fprintf(stderr, "note  : unknown --motion %s (inplace | flow)\n", o.motion.c_str());
     set(p.etfRadius, o.etfRadius);
     if (o.relax >= 0) cfg.relaxIterations = o.relax;
     if (o.relaxSubs > 0) cfg.relaxSubPasses = o.relaxSubs;
@@ -1139,6 +1157,7 @@ int main(int argc, char** argv) {
             }
             temporal = true;
             if (params.frameDiffThreshold <= 0.f) params.frameDiffThreshold = 12.f;
+            if (cfg.motionModel == MotionModel::Flow && cfg.flowLevels <= 0) cfg.flowLevels = 4;
         }
         return true;
     };
@@ -1757,10 +1776,44 @@ int main(int argc, char** argv) {
             const float defDiff = 12.f;
             sf("Repaint sensitivity", &params.frameDiffThreshold, 1.f, 64.f, "%.0f", &defDiff,
                "Source change needed to repaint a cell. Lower = repaint more often.");
-            const int defSettle = kDefC.settleFrames;
-            si("Settle time", &cfg.settleFrames, 1, 120, &defSettle,
-               "Frames a moving area keeps being painted over before it is left "
-               "alone. Paint never slides with the motion.");
+            {
+                static const char* const kMotion[] = {"Paint in place", "Classic flow"};
+                static const char* const kMotionTips[] = {
+                    "Paint never moves. Moving areas are repainted over the old "
+                    "paint until they settle.",
+                    "The original model: paint is dragged along the motion by "
+                    "optical flow."};
+                int m = int(cfg.motionModel);
+                if (ui::Segmented("##motion", kMotion, 2, &m, 0.f, 0.f, kMotionTips)) {
+                    cfg.motionModel = MotionModel(m);
+                    if (cfg.motionModel == MotionModel::Flow && cfg.flowLevels <= 0)
+                        cfg.flowLevels = 4;
+                    pipe.resetTemporal();
+                }
+            }
+            if (cfg.motionModel == MotionModel::InPlace) {
+                const int defSettle = kDefC.settleFrames;
+                si("Settle time", &cfg.settleFrames, 1, 120, &defSettle,
+                   "Frames a moving area keeps being painted over before it is left "
+                   "alone. Paint never slides with the motion.");
+            } else {
+                sf("Fresh paint on movement", &cfg.freshPaint, 0.f, 1.f, "%.2f", &kDefC.freshPaint,
+                   "Repaints fast-moving areas each frame instead of dragging old paint along.");
+                if (ui::Disclosure("Advanced##video")) {
+                    const int defLevels = 4, defIters = kDefC.flowIterations;
+                    si("Motion tracking range", &cfg.flowLevels, 0, 6, &defLevels,
+                       "Pyramid levels for motion tracking. 0 = off; 4 tracks about 32 px per "
+                       "frame.");
+                    ui::BeginDisabledWhy(cfg.flowLevels <= 0, "Set Motion tracking range above 0.");
+                    si("Tracking accuracy", &cfg.flowIterations, 1, 6, &defIters);
+                    ui::EndDisabledWhy();
+                    if (cfg.flowLevels > 0 && pipe.msFlow() > 0.0) {
+                        char line[64];
+                        snprintf(line, sizeof(line), "Motion tracking %.2f ms", pipe.msFlow());
+                        ui::Text(ui::F.mono, ui::C.textTertiary, line);
+                    }
+                }
+            }
             ui::EndDisabledWhy();
         }
     };

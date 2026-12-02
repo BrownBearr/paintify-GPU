@@ -163,8 +163,9 @@ struct StyleParams {
     // --- s32 -----------------------------------------------------------------
     float autoVortex = 0.f;     // host: follow the brightest region of each frame
     float border = 0.f;         // unpainted canvas margin, fraction of the short side
-    // Retired: renewed paint that flow advection had softened. Paint is no
-    // longer advected, so settled cells are left alone. Kept for the layout.
+    // Video, Flow motion only: fraction of unchanged cells repainted anyway
+    // each frame, so paint carried along the flow never goes stale or soft.
+    // Paint-in-place motion never repaints a settled cell.
     float temporalRefresh = 0.f;
     float pad1 = 0.f;
 

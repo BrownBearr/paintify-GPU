@@ -403,12 +403,13 @@ the heavily blurred coarse layer. Numbers and method in `docs/etf.md`.
 
 ### Video motion (`--temporal-diff`, `--settle`, `shaders/canvas.comp` pass 2)
 
-Paint never moves between frames. This replaces the Lucas-Kanade advection
-that used to warp the whole canvas along the optical flow every frame: paint
-that survived several frames was bent, stretched and resampled again each time,
-and moving footage read as liquid. `docs/motion.md` has the model and the
-before/after measurements. `shaders/flow.comp` and `Pipeline::computeFlow` are
-no longer called.
+`RenderConfig::motionModel`. The default, **InPlace**, never moves paint
+between frames: changed areas are repainted over the old paint until they
+settle. **Flow** is the original Lucas-Kanade advection (`shaders/flow.comp`,
+`canvas.comp` passes 3 and 5), kept selectable and output-identical; it warps
+the whole canvas every frame, so sustained motion reads as liquid.
+`docs/motion.md` covers both, `docs/flow.md` the flow stage itself. Shaders
+see the model as `uTemporal`: 0 off, 1 in place, 2 flow.
 
 ## Not ported
 

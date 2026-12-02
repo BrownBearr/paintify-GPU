@@ -91,6 +91,12 @@ static_assert(sizeof(TuningParams) % 16 == 0, "Params must stay vec4-aligned");
 
 // Host-side settings that are not part of the uniform block.
 enum class Underpaint { Blur, None, Average };
+// How temporal mode carries paint between video frames.
+//   InPlace: paint never moves; changed areas are repainted over the old paint
+//            for settleFrames, then left alone (shaders/canvas.comp pass 2).
+//   Flow:    the classic model; the previous canvas is warped along optical
+//            flow and repainted where the motion-compensated source changed.
+enum class MotionModel { InPlace, Flow };
 
 // brushkit: one Hertzmann layer plays one brushkit "pass" (a lay-in, a body of
 // dry brush, lead-white lights, details...), so a style may override the core
@@ -123,18 +129,20 @@ struct RenderConfig {
     // web renderer, so it must be opt-in for the port to stay verifiable
     // against it. The paper converges in 2-3 passes.
     int etfIterations = 0;
-    // Video motion (temporal mode). Paint is never moved between frames: a
-    // pixel whose source changes by more than frameDiffThreshold (0..255, max
-    // channel) is reopened for strokes for this many frames, painted over the
-    // existing paint, and then left alone. Higher = moving areas keep refining
-    // longer after they stop; lower = they freeze sooner. The model is the one
-    // in r3f.maximeheckel.com/painting9; see shaders/canvas.comp pass 2.
+    MotionModel motionModel = MotionModel::InPlace;
+    // InPlace: frames a changed area keeps being repainted over its old paint
+    // before it is left alone. The model is the one in
+    // r3f.maximeheckel.com/painting9; see docs/motion.md.
     int settleFrames = 24;
-    // Retired. Optical-flow advection warped the whole canvas along the
-    // motion every frame, which is what made video smear. Still read from old
-    // .sbr files so they load, but nothing uses them.
+    // Flow: pyramidal Lucas-Kanade levels above the quarter resolution the
+    // flow is stored at. 0 leaves paint carried in place and repainted where
+    // the pixel changed (the web version's rule); 4 tracks ~32 px/frame.
     int flowLevels = 0;
+    // Flow: LK refinements per pyramid level. Three is where it stops moving.
     int flowIterations = 3;
+    // Flow: anti-smear, 0..1. Above 0, pixels moving faster than a limit
+    // (6 px/frame near 0, a quarter pixel at 1) drop their carried paint for a
+    // fresh lay-in and are repainted this frame.
     float freshPaint = 0.f;
     // Hash-scattered subsets per relaxation iteration. Only useful now as a
     // way to stagger the work: the kernel scores against the source and the
