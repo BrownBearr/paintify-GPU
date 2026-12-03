@@ -859,6 +859,11 @@ int main(int argc, char** argv) {
         }
     } else if (keepFileStyle) {
         styleIdx = std::max(0, styles::indexOf(fileStyleKey));
+    } else if (interactive) {
+        // A plain start of the app opens on the same brush as the Start menu
+        // shortcut. The classic tile brush hides the Mark controls, so it is
+        // no longer the default in the window; headless renders keep it.
+        styleIdx = std::max(0, styles::indexOf("cezanne"));
     }
     auto applyStyleFor = [&](TuningParams& tp, RenderConfig& rc) {
         if (keepFileStyle) {
