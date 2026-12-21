@@ -174,6 +174,20 @@ bool load(const std::string& path, Image* out, std::string* err) {
     }
     out->rgba.assign(px, px + size_t(w) * h * 4);
     stbi_image_free(px);
+    // The renderer has no use for alpha and would paint whatever colour a
+    // transparent pixel happens to store (often black or magenta). Lay the
+    // image on white paper instead, as printing it would.
+    out->flattened = false;
+    if (comp == 2 || comp == 4) {
+        for (size_t i = 0, n = out->rgba.size(); i < n; i += 4) {
+            const unsigned a = out->rgba[i + 3];
+            if (a == 255) continue;
+            for (int c = 0; c < 3; ++c)
+                out->rgba[i + c] = (unsigned char)((out->rgba[i + c] * a + 255u * (255u - a) + 127u) / 255u);
+            out->rgba[i + 3] = 255;
+            out->flattened = true;
+        }
+    }
     out->w = out->fileW = w;
     out->h = out->fileH = h;
 
@@ -192,6 +206,10 @@ bool load(const std::string& path, Image* out, std::string* err) {
 std::string describeAdjustments(const Image& img) {
     std::string s;
     if (img.orientation > 1) s = "turned upright from the camera's orientation";
+    if (img.flattened) {
+        if (!s.empty()) s += "; ";
+        s += "transparent areas filled with white";
+    }
     if (img.downscaled) {
         if (!s.empty()) s += "; ";
         s += "scaled down from " + std::to_string(img.fileW) + "x" + std::to_string(img.fileH) +

@@ -6,13 +6,15 @@
 // Still-image loading shared by the GUI, the CLI and the batch jobs, so they
 // all see the same pixels.
 //
-// Three things stb_image alone gets wrong for photos:
+// Four things stb_image alone gets wrong for photos:
 //  - EXIF orientation. Phones store a portrait shot landscape with a
 //    rotate tag; stb ignores it, so the painting came out sideways.
 //  - Size. The pipeline holds ~120 bytes of GPU memory per pixel (two dozen
 //    full-size RGBA16F targets), so a 48 MP phone photo wants ~6 GB and fails
 //    as a black canvas or a driver reset. Larger images are scaled down to a
 //    budget, and the caller is told.
+//  - Transparency. Alpha is dropped by compositing over white, so the
+//    colour hidden under transparent pixels is never painted.
 //  - Unicode paths on Windows. The file is opened as UTF-16 there and decoded
 //    from memory, so `C:\Users\José\...` opens.
 namespace imageio {
@@ -27,6 +29,7 @@ struct Image {
     int fileW = 0, fileH = 0;          // as stored, before orientation and scaling
     int orientation = 1;               // EXIF 1..8; 1 = as stored
     bool downscaled = false;
+    bool flattened = false;            // had transparency, now laid on white
 };
 
 // False with `err` set if the file cannot be read or decoded.
