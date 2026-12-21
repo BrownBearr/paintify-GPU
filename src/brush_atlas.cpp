@@ -67,7 +67,10 @@ int rowsForRadius(float r) {
 }
 
 TileArray makeTiles(const std::vector<float>& radii, float bristleDensity) {
-    const float density = bristleDensity > 0.f ? bristleDensity : 10.f;
+    // The GUI offers 2-30; a look file or the CLI can say anything, and a
+    // density of 1e9 used to hang the app building bristles.
+    const float density = (std::isfinite(bristleDensity) && bristleDensity > 0.f)
+                              ? std::min(bristleDensity, 64.f) : 10.f;
 
     TileArray out;
     out.layers = int(radii.size()) * VARIANTS;

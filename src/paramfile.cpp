@@ -1,6 +1,9 @@
 #include "paramfile.h"
+#include "safe_ranges.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -46,6 +49,64 @@ const Field kFields[] = {
     {"etf-radius",       &TuningParams::etfRadius},
 };
 
+// Every StyleParams member under its name in style.h, written as
+// `style.<name> value` (an array on one line). Keyed lines mean a field can be
+// added, moved or retired without changing what any other saved value means;
+// version 1 wrote the struct as one run of floats in layout order, so a
+// reordered field silently became another knob.
+struct StyleField {
+    const char* key;
+    size_t offset;   // in floats
+    int count;
+};
+
+#define SF(name) {#name, offsetof(StyleParams, name) / sizeof(float), \
+                  int(sizeof(StyleParams::name) / sizeof(float))}
+constexpr StyleField kStyleFields[] = {
+    SF(enabled), SF(brushModel), SF(strokesOff), SF(widthScale), SF(tip), SF(capFrac),
+    SF(taperStart), SF(taperEnd), SF(tipMin), SF(swell), SF(bristles), SF(bristleClump),
+    SF(bristleContrast), SF(bristleAlpha), SF(colorJitter), SF(load), SF(dryout), SF(dryTooth),
+    SF(streakNoise), SF(streakLen), SF(edgeRough), SF(edgeSoft), SF(endJag), SF(pickup),
+    SF(smear), SF(smearLen), SF(impasto), SF(ridge), SF(startBlob), SF(flatten), SF(groove),
+    SF(groovePx), SF(grooveColor), SF(fieldMode), SF(fieldMix), SF(fallbackAngle),
+    SF(coherenceMin), SF(minFieldMag), SF(vortexX), SF(vortexY), SF(vortexSpiral),
+    SF(vortexRadius), SF(patchCell), SF(patchJitter), SF(patchQuant), SF(perturb),
+    SF(perturbScale), SF(curlScale), SF(waveLen), SF(waveAmp), SF(waveAngle), SF(fallbackMode),
+    SF(paletteCount), SF(palettePull), SF(labJitterL), SF(labJitterAB), SF(saturation),
+    SF(value), SF(contrast), SF(lift), SF(warmCool), SF(tenebrism), SF(fauve), SF(fleckProb),
+    SF(hueShift), SF(optical), SF(valueGate), SF(ink), SF(support), SF(supportScale), SF(weave),
+    SF(underOpacity), SF(groundR), SF(groundG), SF(groundB), SF(groundMode), SF(finish),
+    SF(reliefScale), SF(impastoLight), SF(specular), SF(shininess), SF(lightX), SF(lightY),
+    SF(elevation), SF(varnish), SF(varnishR), SF(varnishG), SF(varnishB), SF(crackle),
+    SF(crackleSize), SF(vignette), SF(grain), SF(finalSat), SF(finalContrast), SF(licStrength),
+    SF(licLength), SF(contour), SF(contourWidth), SF(contourThreshold), SF(contourWobble),
+    SF(contourR), SF(contourG), SF(contourB), SF(contourSigma), SF(kuwahara), SF(outline),
+    SF(outlineWidth), SF(outlineContrast), SF(halftone), SF(halftoneSpacing), SF(caustics),
+    SF(causticScale), SF(watercolor), SF(edgeDarken), SF(granulation), SF(bokashi), SF(rain),
+    SF(rainAngle), SF(rainDensity), SF(rainLength), SF(rainAlpha), SF(seed), SF(time),
+    SF(flatMottle), SF(woodgrain), SF(posterize), SF(facet), SF(facetCell), SF(autoVortex),
+    SF(border), SF(temporalRefresh), SF(pad1), SF(palette), SF(layerA), SF(layerB),
+};
+#undef SF
+
+// The table must cover the struct exactly, in order, so that a member added to
+// style.h without a row here fails the build instead of not being saved.
+constexpr bool styleFieldsCoverStruct() {
+    size_t next = 0;
+    for (const StyleField& f : kStyleFields) {
+        if (f.offset != next) return false;
+        next += size_t(f.count);
+    }
+    return next == sizeof(StyleParams) / sizeof(float);
+}
+static_assert(styleFieldsCoverStruct(), "kStyleFields must list every StyleParams member in order");
+
+const StyleField* findStyleField(const std::string& name) {
+    for (const StyleField& f : kStyleFields)
+        if (name == f.key) return &f;
+    return nullptr;
+}
+
 const char* underpaintName(Underpaint u) {
     switch (u) {
         case Underpaint::None:    return "none";
@@ -63,7 +124,7 @@ std::vector<float> parseRadii(const std::string& s) {
         char* end = nullptr;
         const float v = std::strtof(p, &end);
         if (end == p) { ++p; continue; }
-        if (v >= 1.f) out.push_back(v);
+        if (v >= 1.f && std::isfinite(v)) out.push_back(std::min(v, safe::kMaxRadius));
         p = end;
         while (*p == ',' || *p == ' ' || *p == ';') ++p;
     }
@@ -93,7 +154,7 @@ bool save(const std::string& path, const TuningParams& p, const RenderConfig& cf
     }
 
     f << "# Paintify parameters\n";
-    f << "version 1\n\n";
+    f << "version 2\n\n";
     f << "radii " << radiiToString(cfg.radii) << "\n";
     f << "underpaint " << underpaintName(cfg.underpaint) << "\n";
     f << "bristle-density " << cfg.bristleDensity << "\n";
@@ -109,22 +170,28 @@ bool save(const std::string& path, const TuningParams& p, const RenderConfig& cf
         f << fl.key << ' ' << (p.*fl.member) << '\n';
 
     if (st && st->enabled > 0.5f) {
-        f << "\n# brushkit style\n";
+        f << "\n# brush style\n";
         if (!styleKey.empty()) f << "style " << styleKey << "\n";
         for (size_t i = 0; i < cfg.layerSpecs.size(); ++i) {
             const LayerSpec& l = cfg.layerSpecs[i];
             f << "layer " << i << ' ' << l.maxLen << ' ' << l.minLen << ' ' << l.threshold << ' '
               << l.curvature << ' ' << l.opacity << ' ' << l.gridFactor << '\n';
         }
-        // The whole block, in layout order: every knob of the brush, field,
-        // colour, ground and finish, including anything tweaked in the GUI.
+        // Every knob of the brush, field, colour, ground and finish, including
+        // anything tweaked in the GUI and the ones at their defaults: a later
+        // build may change a default, and the look should not change with it.
         const float* v = reinterpret_cast<const float*>(st);
-        f << "style-block";
-        for (size_t i = 0; i < sizeof(StyleParams) / sizeof(float); ++i) f << ' ' << v[i];
-        f << '\n';
+        for (const StyleField& sf : kStyleFields) {
+            if (std::strncmp(sf.key, "pad", 3) == 0) continue;
+            f << "style." << sf.key;
+            for (int k = 0; k < sf.count; ++k) f << ' ' << v[sf.offset + size_t(k)];
+            f << '\n';
+        }
     }
 
-    if (!f) {
+    // close() flushes: a full disk shows up here, not at the first write.
+    f.close();
+    if (f.fail()) {
         if (err) *err = "write failed on " + path;
         return false;
     }
@@ -142,6 +209,7 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
     bool clearedLayers = false;
 
     int unknown = 0;
+    bool styleResized = false;
     std::string line;
     while (std::getline(f, line)) {
         const size_t hash = line.find('#');
@@ -159,15 +227,33 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
             if (cfg) cfg->radii = parseRadii(rest);
             continue;
         }
+        if (key.compare(0, 6, "style.") == 0) {
+            const StyleField* sf = findStyleField(key.substr(6));
+            if (!sf) { ++unknown; continue; }
+            if (st) {
+                float* v = reinterpret_cast<float*>(st);
+                std::string tok;
+                for (int k = 0; k < sf->count && (ls >> tok); ++k)
+                    v[sf->offset + size_t(k)] = std::strtof(tok.c_str(), nullptr);
+                if (haveStyle) *haveStyle = true;
+            }
+            continue;
+        }
+        // Version 1's style block: the struct as one run of floats.
         if (key == "style-block") {
             std::vector<float> vals;
             std::string tok;
             while (ls >> tok) vals.push_back(std::strtof(tok.c_str(), nullptr));
-            if (st && vals.size() == sizeof(StyleParams) / sizeof(float)) {
-                std::memcpy(st, vals.data(), sizeof(StyleParams));
+            // A build with a different style layout wrote a different count.
+            // Fields are added at the end of StyleParams, so the common prefix
+            // still means the same thing; the rest keep the caller's values.
+            // Dropping the whole look instead made every saved look stop
+            // loading the day the block grew.
+            const size_t n = std::min(vals.size(), sizeof(StyleParams) / sizeof(float));
+            if (st && n > 0) {
+                std::memcpy(static_cast<void*>(st), vals.data(), n * sizeof(float));
                 if (haveStyle) *haveStyle = true;
-            } else if (st) {
-                ++unknown;   // written by a build with a different style layout
+                styleResized = vals.size() != sizeof(StyleParams) / sizeof(float);
             }
             continue;
         }
@@ -189,7 +275,7 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
         if (!(ls >> value)) continue;
 
         if (key == "version") {
-            if (value != "1") {
+            if (value != "1" && value != "2") {
                 if (err) *err = "unsupported Paintify settings version " + value;
                 return false;
             }
@@ -210,23 +296,26 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
             continue;
         }
         if (key == "passes") {
-            if (cfg) cfg->passesPerLayer = std::max(1, atoi(value.c_str()));
+            if (cfg) cfg->passesPerLayer = std::clamp(atoi(value.c_str()), 1, 32);
             continue;
         }
+        // Integer settings are clamped to the ranges the panel offers: a
+        // hand-edited or foreign file asking for 500 ETF passes would stall
+        // every repaint for seconds and can trip a GPU driver reset.
         if (key == "relax-iterations") {
-            if (cfg) cfg->relaxIterations = std::max(0, atoi(value.c_str()));
+            if (cfg) cfg->relaxIterations = std::clamp(atoi(value.c_str()), 0, 16);
             continue;
         }
         if (key == "relax-subpasses") {
-            if (cfg) cfg->relaxSubPasses = std::max(1, atoi(value.c_str()));
+            if (cfg) cfg->relaxSubPasses = std::clamp(atoi(value.c_str()), 1, 16);
             continue;
         }
         if (key == "etf-iterations") {
-            if (cfg) cfg->etfIterations = std::max(0, atoi(value.c_str()));
+            if (cfg) cfg->etfIterations = std::clamp(atoi(value.c_str()), 0, 8);
             continue;
         }
         if (key == "flow-levels") {
-            if (cfg) cfg->flowLevels = std::max(0, atoi(value.c_str()));
+            if (cfg) cfg->flowLevels = std::clamp(atoi(value.c_str()), 0, 6);
             continue;
         }
         if (key == "fresh-paint") {
@@ -234,7 +323,7 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
             continue;
         }
         if (key == "flow-iterations") {
-            if (cfg) cfg->flowIterations = std::max(1, atoi(value.c_str()));
+            if (cfg) cfg->flowIterations = std::clamp(atoi(value.c_str()), 1, 6);
             continue;
         }
 
@@ -249,13 +338,27 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
         if (!matched) ++unknown;
     }
 
-    if (unknown && err) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "%d parameter %s not recognised",
-                 unknown, unknown == 1 ? "key was" : "keys were");
+    // A hand-edited or damaged file can hold NaN or a value that would hang
+    // the GPU; bring every value into range and say so.
+    int fixed = 0;
+    if (p) fixed += safe::sanitize(*p);
+    if (cfg) fixed += safe::sanitize(*cfg);
+    if (st) fixed += safe::sanitize(*st);
+
+    // Not fatal: a file from a newer build loads whatever this one knows.
+    if ((unknown || styleResized || fixed) && err) {
+        char buf[160];
+        if (unknown)
+            snprintf(buf, sizeof(buf), "%d setting%s from a newer version ignored",
+                     unknown, unknown == 1 ? "" : "s");
+        else if (styleResized)
+            snprintf(buf, sizeof(buf), "brush style saved by another version; check the look");
+        else
+            snprintf(buf, sizeof(buf), "%d value%s out of range, set to the nearest allowed",
+                     fixed, fixed == 1 ? " was" : "s were");
         *err = buf;
     }
-    return unknown == 0;
+    return true;
 }
 
 } // namespace paramfile

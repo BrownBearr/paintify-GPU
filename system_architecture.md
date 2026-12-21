@@ -338,8 +338,9 @@ a job must not disturb the interactive session's.
 `filedialog.cpp` wraps `IFileOpenDialog` / `IFileSaveDialog` rather than the
 legacy `GetOpenFileName` — no `MAX_PATH` truncation, and folder picking is the
 `FOS_PICKFOLDERS` flag rather than a separate shell-browse API. It needs no new
-dependency: MSVC already links `ole32` and `shell32` by default. Non-Windows
-builds get stubs that return empty, so callers only ever check for empty.
+dependency: MSVC already links `ole32` and `shell32` by default. macOS uses
+native panels (`src/mac/filedialog_mac.mm`); other platforms get stubs that
+return empty, so callers only ever check for empty.
 
 GUI state is one `Gui` struct, so the drop handler, the four picker buttons and
 the export button cannot disagree about what is loaded or where it is going.
@@ -360,9 +361,16 @@ conversion on this side. Linking libav* instead would add a large build
 dependency and a container/codec matrix to maintain, for a renderer whose job is
 the painting.
 
-`media::probe` shells out to ffprobe for size, frame rate, frame count and
-whether there is an audio stream, printing one field per line so the parse needs
-no JSON. The writer takes the source file as a second ffmpeg input and maps
+`media::probe` makes one ffprobe call for size, rotation, frame rate (the
+average rate, which is right for variable-rate phone clips), frame count,
+duration and transfer function, plus one for the audio codec, printing
+`key=value` lines so the parse needs no JSON. Width and height are the
+*display* size: a phone clip stored 1920x1080 with a 90 degree rotation is
+reported as 1080x1920, because ffmpeg applies the rotation when decoding. The
+reader resamples to the output frame rate (`-vf fps=`) rather than relabelling
+frames, so audio stays in sync. The writer picks the encoder from the
+extension (H.264 by default, VP9 for .webm, a palette GIF for .gif), pads odd
+sizes to even, and converts to BT.709 with matching tags. The writer takes the source file as a second ffmpeg input and maps
 `0:v` plus `1:a?` to carry audio across; the trailing `?` makes the audio
 mapping optional so a silent input still encodes. Reads loop until a frame is
 whole, because a pipe can return a short read without being at end of stream.
@@ -413,8 +421,7 @@ place while the content moves out from under it. With flow the same knob works,
 
 What it advects is the **canvas, not a stroke list**: this architecture carries
 an image between frames, not strokes, so nothing here re-orients a stroke or
-moves it as an object. `SBR_SLAB` in `params.h` is vestigial and does not
-describe the implementation.
+moves it as an object.
 
 The cost of advecting an image is resampling, every frame the paint survives, and
 it compounds invisibly: bilinear warping destroyed 89% of the painting's
@@ -489,8 +496,10 @@ brushkit paints a style in several passes with different brushes. Here each Hert
 ## Things that are easy to break
 
 - `StyleParams` and `style.glsl` must match field for field. `static_assert(sizeof(StyleParams) == 65 * 16)` guards the size, not the order. Add fields only in groups of four at the end of the `bk[]` block, and bump the array size in `style.glsl`.
-- `.sbr` files store the style block as raw floats in layout order. A layout change makes old files report an unrecognised `style-block` rather than load a scrambled style.
-- Every style length is multiplied by `scale` in `styles.cpp`. A new pixel-valued knob must be scaled there too, or it will look right at 1000 px and wrong at 4K.
+- `.sbr` version 2 stores each `StyleParams` member as a `style.<name>` line, from the `kStyleFields` table in `paramfile.cpp`. A `static_assert` fails the build if a member is added to `style.h` without a row there. Renaming a member renames its key, so keep the old name readable when you do. Version 1 files (one `style-block` run of floats in layout order) still load; a count mismatch keeps the common prefix and warns.
+- `safe_ranges.cpp` holds every user-settable value to a range wider than its slider. The pipeline applies it on each frame and to each style, `.sbr` loading and the CLI apply it to report what moved. A new knob needs a row there, and a style that sets a value past its range is silently clamped, so check that every built-in style passes through it unchanged.
+- Temporal video carries the impasto height with the paint (`canvas.comp` passes 2 and 5): warped by the flow, zeroed where the frame repaints, and replaced by new strokes where they land. Summing or taking the max of the two heights makes relief ratchet up over a long clip.
+- `styles.cpp` multiplies every style length by `scale`. Since the brush-only change nothing passes a scale other than 1 and `styles::autoScale` is unused, so pixel-valued brush knobs are absolute pixels: a look reads differently at 1000 px and at 6000 px.
 - `post.comp` binds `uSrc` on unit 4, which is also the brush array's unit. The raster pass rebinds the brush before every draw, so keep that rebind.
 
 ## Verification

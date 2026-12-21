@@ -94,8 +94,9 @@ NSArray<NSString*>* recentPaths() {
 }
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
     using C = macapp::Command;
-    if (item.action == @selector(openRecent:) || item.action == @selector(clearRecent:))
-        return !g_state.busy;
+    if (item.action == @selector(openRecent:)) return !g_state.busy;
+    // validateMenuItem overrides `enabled`, so the empty case is decided here.
+    if (item.action == @selector(clearRecent:)) return !g_state.busy && recentPaths().count > 0;
     if (item.action != @selector(perform:)) return YES;
     const C c = C(item.tag);
     if (c == C::ViewPainted || c == C::ViewSplit || c == C::ViewSource) {
@@ -350,7 +351,10 @@ void noteRecent(const std::string& path) {
     @autoreleasepool {
         std::error_code ec;
         const std::string abs = std::filesystem::absolute(path, ec).string();
-        NSString* p = @(abs.c_str());
+        // @(...) returns nil for bytes that are not UTF-8, and inserting nil
+        // throws; such a path just stays out of the menu.
+        NSString* p = [NSString stringWithUTF8String:abs.c_str()];
+        if (!p) return;
         NSMutableArray* list = [recentPaths() mutableCopy];
         [list removeObject:p];
         [list insertObject:p atIndex:0];
@@ -374,7 +378,8 @@ void setMenuState(const MenuState& s) { g_state = s; }
 void setRepresentedFile(GLFWwindow* win, const std::string& path) {
     @autoreleasepool {
         NSWindow* w = glfwGetCocoaWindow(win);
-        NSString* p = path.empty() ? @"" : @(path.c_str());
+        NSString* p = path.empty() ? nil : [NSString stringWithUTF8String:path.c_str()];
+        if (!p) p = @"";
         if (![w.representedFilename isEqualToString:p]) w.representedFilename = p;
     }
 }

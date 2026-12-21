@@ -77,7 +77,7 @@ void washPass(ivec2 px) {
     float tooth = texelFetch(uToothS, px, 0).r;
     d *= clamp(1.0 + ST_GRANULATION * (0.5 - tooth) * 2.0 * (1.0 + 0.5 * fbm(p / 3.0, 2, 1705u)), 0.2, 2.0);
     d *= 1.0 + 0.25 * fbm(p / 70.0, 4, 1707u);
-    d *= smoothstep(0.975, 0.93, luma(F));            // paper left bare for the lights
+    d *= 1.0 - smoothstep(0.93, 0.975, luma(F));   // edge0 > edge1 is undefined            // paper left bare for the lights
     imageStore(uOut, px, vec4(clamp(paper * pow(T, vec3(d)), 0.0, 1.0), 1.0));
 }
 
@@ -119,13 +119,16 @@ float rainAt(vec2 p) {
         if (hash01(h) > 0.55) continue;
         float center = (col + 0.2 + 0.6 * hash01(h ^ 0x11u)) * cs;
         float thick = (hash01(h ^ 0x22u) < 0.25 ? 1.1 : 0.6);
-        float prof = exp(-pow((across - center) / thick, 2.0));
+        // x*x, not pow(x, 2.0): pow of a negative base is undefined (NaN on
+        // Metal; NVIDIA happens to rewrite it).
+        float dq = (across - center) / thick;
+        float prof = exp(-dq * dq);
         float len = ST_RAIN_LENGTH * (0.4 + 0.9 * hash01(h ^ 0x33u));
         float period = len * (2.0 + 2.0 * hash01(h ^ 0x44u));
         float t = mod(along + hash01(h ^ 0x55u) * period + ST_TIME * 14.0, period) / len;
         if (t > 1.0) continue;
         float a = ST_RAIN_ALPHA * (0.3 + 0.7 * sqrt(hash01(h ^ 0x66u)));
-        acc += a * pow(sin(PI * t), 0.6) * prof;
+        acc += a * pow(max(sin(PI * t), 0.0), 0.6) * prof;
     }
     return clamp(acc * 1.6, 0.0, 1.0);
 }
@@ -170,7 +173,7 @@ void overlayPass(ivec2 px) {
         // Hockney's pool: ridges of domain-warped Worley noise, squashed with depth
         vec3 hsv = rgb2hsv(textureLod(uSrc, p / IMG_SIZE, 2.0).rgb);
         float y = p.y / IMG_SIZE.y;
-        float water = smoothstep(0.42, 0.46, hsv.x) * smoothstep(0.64, 0.6, hsv.x)
+        float water = smoothstep(0.42, 0.46, hsv.x) * (1.0 - smoothstep(0.6, 0.64, hsv.x))
                     * smoothstep(0.2, 0.3, hsv.y) * smoothstep(0.38, 0.45, y);
         if (water > 0.0) {
             float depth = clamp((y - 0.4) / 0.6, 0.0, 1.0);

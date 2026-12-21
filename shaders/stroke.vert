@@ -29,7 +29,7 @@ out vec2  vTang;
 // Two vertices per polyline point. Points past the stroke's real length
 // collapse onto the last one, which emits zero-area triangles.
 
-vec2 vpos(uint stroke, uint i) { return unpackHalf2x16(verts[stroke * MAX_VERTS + i].x); }
+vec2 vpos(uint stroke, uint i) { return unpackPos(verts[stroke * MAX_VERTS + i].x); }
 vec2 vrad(uint stroke, uint i) { return unpackHalf2x16(verts[stroke * MAX_VERTS + i].y); }
 
 // brush-texture.js `taperLUT`: both tips shrink toward a floor set by
@@ -77,9 +77,9 @@ void main() {
     float arc = ra.y;
 
     // Tangent: segment direction at the ends, angle bisector in between.
-    vec2 tIn  = (i > 0u)        ? normalize(p - vpos(stroke, i - 1u)) : vec2(0.0);
-    vec2 tOut = (i + 1u < vc)   ? normalize(vpos(stroke, i + 1u) - p) : vec2(0.0);
-    vec2 tang = (i == 0u) ? tOut : (i + 1u == vc ? tIn : normalize(tIn + tOut));
+    vec2 tIn  = (i > 0u)        ? safeNormalize(p - vpos(stroke, i - 1u)) : vec2(0.0);
+    vec2 tOut = (i + 1u < vc)   ? safeNormalize(vpos(stroke, i + 1u) - p) : vec2(0.0);
+    vec2 tang = (i == 0u) ? tOut : (i + 1u == vc ? tIn : safeNormalize(tIn + tOut));
     if (dot(tang, tang) < 1e-8) tang = vec2(1.0, 0.0);
 
     vec2 nrm = vec2(-tang.y, tang.x);

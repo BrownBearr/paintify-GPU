@@ -25,6 +25,7 @@ struct Progress {
     uint32_t drawn = 0;         // strokes in the frame just finished
     int width = 0, height = 0;
     std::string item;           // current file, for batch mode
+    bool skipped = false;       // this file could not be used (already logged)
 };
 
 // Return false to cancel. Called once per completed frame or image.

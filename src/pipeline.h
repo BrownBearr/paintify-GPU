@@ -9,7 +9,7 @@
 
 // What the window shows. Source and Split exist so you can see what you fed in
 // next to what came out -- tuning by memory of the input is guesswork.
-enum class ViewMode { Painted, Source, Split, Reference, Error };
+enum class ViewMode { Painted, Source, Split };
 
 // How the canvas is framed in the window.
 //
@@ -54,8 +54,8 @@ public:
 
     // The brushkit style. Persists across renders; `enabled == 0` (the
     // default) is the classic rendering pipeline.
-    void setStyle(const StyleParams& s) { m_style = s; }
-    const StyleParams& style() const { return m_style; }
+    // Values are held to safe_ranges.h on the way in.
+    void setStyle(const StyleParams& s);
 
     // (Re)generates the brush tiles for a set of radii. Called whenever the
     // radii or bristle density change; costs well under a millisecond.
@@ -82,7 +82,7 @@ public:
     // Reads the canvas back as RGBA8, top-row-first.
     std::vector<unsigned char> readCanvas() const;
 
-    void blitToScreen(int x, int y, int w, int h, int fbW, int fbH,
+    void blitToScreen(int x, int y, int w, int h,
                       ViewMode mode = ViewMode::Painted,
                       const ViewXform& xf = ViewXform{}) const;
     // Colour of the letterbox around the image in blitToScreen (the canvas
@@ -139,7 +139,6 @@ public:
 
     int width() const { return m_w; }
     int height() const { return m_h; }
-    GLuint canvasTexture() const { return m_canvasTex; }
     // What to show / save / send: the finished image when a style's finish and
     // post chain ran, otherwise the canvas itself (the original behaviour).
     GLuint outputTexture() const { return m_outputIsFinal ? m_finalTex : m_canvasTex; }
@@ -244,6 +243,8 @@ private:
     bool m_flowValid = false;
     GLuint m_canvasTex = 0, m_heightTex = 0, m_canvasFbo = 0, m_srcFbo = 0;
     GLuint m_prevSrcTex = 0, m_prevCanvasTex = 0, m_underTex = 0;
+    GLuint m_prevHeightTex = 0, m_carryHeightTex = 0;
+    bool m_carryValid = false;   // this frame wrote m_carryHeightTex
     bool m_underValid = false;
     GLuint m_brushTex = 0;
 
@@ -275,8 +276,9 @@ private:
     uint64_t m_lastKey = 0;
     bool m_keyValid = false;      // m_lastKey describes what the canvas holds
     bool m_statsPending = false;  // the last paint's stroke counts are not read yet
-    void renderImpl(const TuningParams& base, const RenderConfig& cfg, bool temporal);
+    void renderImpl(const TuningParams& baseIn, const RenderConfig& cfgIn, bool temporal);
     bool m_debugCells = false;
+    bool m_warnedChunks = false;   // the "too many cells" warning, once per run
     bool m_logRelax = false;
     bool m_logEtf = false;
     bool m_logFlow = false;

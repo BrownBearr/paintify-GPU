@@ -107,4 +107,7 @@ void present(GLFWwindow*) {
 
 ImTextureID textureId(GLuint tex) { return ImTextureID(mgl::textureObject(tex)); }
 
+WorkScope::WorkScope() : m_pool(mgl::poolPush()) {}
+WorkScope::~WorkScope() { mgl::poolPop(m_pool); }
+
 } // namespace gfx

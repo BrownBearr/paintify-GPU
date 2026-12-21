@@ -56,7 +56,7 @@ void pass1(ivec2 cell) {
             // worker.js breaks ties with a 1e-3 random nudge so flat cells do
             // not all seed at their top-left corner; a hash of the pixel gives
             // the same scatter without a per-thread RNG.
-            float j = e + hash01(uint(x * 73856093 ^ y * 19349663)) * 1e-3;
+            float j = e + hash01((uint(x) * 73856093u) ^ (uint(y) * 19349663u)) * 1e-3;
             if (j > best) { best = j; bestPx = ivec2(x, y); }
             // worker.js takes the *max* source difference over the cell, not
             // the mean: one moving edge inside a cell must repaint the cell.

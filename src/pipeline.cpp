@@ -1,5 +1,6 @@
 #include "pipeline.h"
 #include "brush_atlas.h"
+#include "safe_ranges.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,13 +38,17 @@ enum : GLuint {
     UNIT_F = 6,        // previous canvas, for flow advection
     UNIT_TOOTH = 7,    // brushkit: support tooth
     UNIT_SNAP = 8,     // brushkit: canvas snapshot for pickup / smear
+    UNIT_G = 9,        // previous frame's relief, carried with the paint
 };
 
 // Uniform-buffer binding of the brushkit style block (Params is 0).
 constexpr GLuint BIND_STYLE_UBO = 1;
 
 // Upper bound on passes per layer, so a pathological grid cannot spin forever.
-constexpr uint32_t MAX_CHUNKS = 32u;
+// Passes per layer at most. Each pass holds SBR_MAX_STROKES seeds, so this
+// caps a layer at 128 x 200K cells: grid 1 on a 24 MP photo fits. At 32 the
+// overflow was dropped silently, as square holes where a layer never painted.
+constexpr uint32_t MAX_CHUNKS = 128u;
 
 inline uint32_t divUp(uint32_t a, uint32_t b) { return (a + b - 1u) / b; }
 
@@ -107,8 +112,9 @@ void Pipeline::shutdown() {
                      m_diffTex, m_canvasTex, m_heightTex, m_prevSrcTex,
                      m_prevCanvasTex, m_underTex, m_brushTex, m_etfTex,
                      m_lumaPrevTex, m_lumaCurTex, m_flowTex, m_flowTmpTex,
-                     m_toothTex, m_finalTex, m_postTmpTex, m_snapTex, m_flatTex};
-    glDeleteTextures(23, texs);
+                     m_toothTex, m_finalTex, m_postTmpTex, m_snapTex, m_flatTex,
+                     m_prevHeightTex, m_carryHeightTex};
+    glDeleteTextures(GLsizei(sizeof(texs) / sizeof(texs[0])), texs);
     if (m_canvasFbo) glDeleteFramebuffers(1, &m_canvasFbo);
     if (m_srcFbo) glDeleteFramebuffers(1, &m_srcFbo);
     if (m_finalFbo) glDeleteFramebuffers(1, &m_finalFbo);
@@ -171,8 +177,9 @@ void Pipeline::resize(int w, int h) {
                          m_errTex, m_diffTex, m_canvasTex, m_heightTex,
                          m_prevSrcTex, m_prevCanvasTex, m_underTex, m_etfTex,
                          m_lumaPrevTex, m_lumaCurTex, m_flowTex, m_flowTmpTex,
-                         m_toothTex, m_finalTex, m_postTmpTex, m_snapTex, m_flatTex};
-        glDeleteTextures(22, texs);
+                         m_toothTex, m_finalTex, m_postTmpTex, m_snapTex, m_flatTex,
+                         m_prevHeightTex, m_carryHeightTex};
+        glDeleteTextures(GLsizei(sizeof(texs) / sizeof(texs[0])), texs);
     }
     if (m_canvasFbo) glDeleteFramebuffers(1, &m_canvasFbo);
     if (m_srcFbo) glDeleteFramebuffers(1, &m_srcFbo);
@@ -209,6 +216,10 @@ void Pipeline::resize(int w, int h) {
     m_heightTex     = glu::createTexture2D(w, h, GL_R16F);
     m_prevSrcTex    = glu::createTexture2D(w, h, GL_RGBA8);
     m_prevCanvasTex = glu::createTexture2D(w, h, GL_RGBA16F);
+    // Relief travels with the paint between temporal frames: last frame's
+    // final height, and this frame's carried (warped, partly wiped) copy.
+    m_prevHeightTex  = glu::createTexture2D(w, h, GL_R16F);
+    m_carryHeightTex = glu::createTexture2D(w, h, GL_R16F);
     m_underTex      = glu::createTexture2D(w, h, GL_RGBA16F);
     // brushkit style stages. The output image is separate from the canvas so
     // that relighting and aging never feed back into the temporal state.
@@ -263,6 +274,11 @@ bool Pipeline::setSource(const unsigned char* rgba, int w, int h) {
 }
 
 // ── brushkit style stages ───────────────────────────────────────────────────
+
+void Pipeline::setStyle(const StyleParams& s) {
+    m_style = s;
+    safe::sanitize(m_style);
+}
 
 void Pipeline::uploadStyle(float time) {
     m_style.time = time;
@@ -363,6 +379,7 @@ void Pipeline::layStyleGround(TuningParams& p, const std::vector<float>& radii) 
     }
     if (wash) m_flatValid = true;
 
+    glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
     glCopyImageSubData(m_canvasTex, GL_TEXTURE_2D, 0, 0, 0, 0,
                        m_underTex, GL_TEXTURE_2D, 0, 0, 0, 0, m_w, m_h, 1);
     m_underValid = true;
@@ -481,15 +498,15 @@ void Pipeline::ensureTileCapacity(uint32_t tiles) {
 // top of render() for last frame's numbers, and by refreshStats() once a
 // caller has waited for the current frame.
 void Pipeline::readStats() {
-    uint32_t counts[SBR_MAX_LAYERS * MAX_CHUNKS * 4] = {0};
-    glGetNamedBufferSubData(m_statsBuf, 0, GLsizeiptr(sizeof(counts)), counts);
+    std::vector<uint32_t> counts(size_t(SBR_MAX_LAYERS) * MAX_CHUNKS * 4, 0u);
+    glGetNamedBufferSubData(m_statsBuf, 0, GLsizeiptr(counts.size() * 4), counts.data());
 
     m_lastStrokes = 0; m_lastDrawn = 0; m_lastPoints = 0;
     for (size_t l = 0; l < m_layers.size(); ++l) {
         m_layers[l].strokes = 0;
         m_layers[l].drawn = 0;
         for (uint32_t c = 0; c < MAX_CHUNKS; ++c) {
-            const uint32_t* rec = counts + (l * MAX_CHUNKS + c) * 4;
+            const uint32_t* rec = counts.data() + (l * MAX_CHUNKS + c) * 4;
             const uint32_t seeds = std::min(rec[0], SBR_MAX_STROKES);
             m_layers[l].strokes += seeds;
             m_layers[l].drawn += rec[2];
@@ -640,7 +657,7 @@ double Pipeline::measureFlowCoherence() {
     glUniform1i(m_etf.uniform("uPass"), 2);
     glBindTextureUnit(UNIT_A, m_gradTex);
     glDispatchCompute(gx, gy, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 
     std::vector<float> partial(size_t(gx) * gy * 2);
     glGetNamedBufferSubData(m_energyBuf, 0, GLsizeiptr(partial.size() * 4), partial.data());
@@ -737,6 +754,7 @@ void Pipeline::computeFlow(const TuningParams& p, const RenderConfig& cfg) {
         // zeros means the stage never ran or the windows were all rejected,
         // and a huge max means a bad window escaped the clamp.
         std::vector<float> f(size_t(m_flowW) * m_flowH * 2);
+        glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT);
         glGetTextureImage(m_flowTex, 0, GL_RG, GL_FLOAT,
                           GLsizei(f.size() * sizeof(float)), f.data());
         double sum = 0.0, mx = 0.0, sx = 0.0, sy = 0.0;
@@ -804,7 +822,13 @@ void Pipeline::layUnderpaint(TuningParams& p, const RenderConfig& cfg,
         glBindTextureUnit(UNIT_B, m_srcTex);
         glBindTextureUnit(UNIT_C, m_prevSrcTex);
         glBindImageTexture(1, m_diffTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
+        // The relief under the carried paint, warped the same way and wiped
+        // where this frame repaints; merged with the new strokes' relief
+        // after the raster (canvas.comp pass 5).
+        glBindImageTexture(2, m_carryHeightTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R16F);
+        glBindTextureUnit(UNIT_G, m_prevHeightTex);
         glDispatchCompute(gxi, gyi, 1);
+        m_carryValid = true;
 
         if (m_logFlow) {
             // What the cells are actually gated on. seeds.comp skips a cell
@@ -852,7 +876,10 @@ void Pipeline::layUnderpaint(TuningParams& p, const RenderConfig& cfg,
         glBindImageTexture(0, m_canvasTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
         glDispatchCompute(gxi, gyi, 1);
     }
-    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+    // The strokes blend into this texture through a framebuffer and it is
+    // copied to m_underTex, neither of which the image-access bit covers.
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
+                    GL_TEXTURE_UPDATE_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
 
     // Keep the ground so a relaxation repaint can copy it back instead of
     // recomputing the blur.
@@ -921,7 +948,7 @@ double Pipeline::measureEnergy() {
     glBindTextureUnit(UNIT_A, m_srcTex);
     glBindTextureUnit(UNIT_B, m_canvasTex);
     glDispatchCompute(gx, gy, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 
     std::vector<float> partial(size_t(gx) * gy);
     glGetNamedBufferSubData(m_energyBuf, 0, GLsizeiptr(partial.size() * 4), partial.data());
@@ -935,6 +962,7 @@ double Pipeline::measureEnergy() {
 void Pipeline::relax(TuningParams& p, const RenderConfig& cfg,
                      const std::vector<float>& radii) {
     uint32_t counters[4] = {0, 0, 0, 0};
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
     glGetNamedBufferSubData(m_poolCounterBuf, 0, GLsizeiptr(sizeof(counters)), counters);
     m_poolCount = counters[0];
 
@@ -983,6 +1011,7 @@ void Pipeline::relax(TuningParams& p, const RenderConfig& cfg,
         if (m_logRelax) m_relaxLog.push_back(measureEnergy());
     }
 
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
     glGetNamedBufferSubData(m_poolCounterBuf, 0, GLsizeiptr(sizeof(counters)), counters);
     m_relaxRemoved = counters[2];
     m_relaxAccepted = counters[3];
@@ -1083,7 +1112,14 @@ bool Pipeline::renderIfChanged(const TuningParams& base, const RenderConfig& cfg
     return true;
 }
 
-void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, bool temporal) {
+void Pipeline::renderImpl(const TuningParams& baseIn, const RenderConfig& cfgIn, bool temporal) {
+    // The last guard before the GPU: whatever path the values took, none of
+    // them can be NaN or large enough to stall a frame (safe_ranges.h).
+    TuningParams base = baseIn;
+    RenderConfig cfg = cfgIn;
+    safe::sanitize(base);
+    safe::sanitize(cfg);
+
     if (!m_w || !m_h) return;
     ++m_renderCount;
     m_statsPending = true;
@@ -1110,6 +1146,7 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
 
     const uint32_t gxi = divUp(uint32_t(m_w), 16), gyi = divUp(uint32_t(m_h), 16);
     const bool useTemporal = temporal && m_havePrev && p.frameDiffThreshold > 0.f;
+    m_carryValid = false;
 
     // Last frame's exact stroke counts, collected before this frame's chunks
     // start overwriting the stats buffer.
@@ -1152,8 +1189,28 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
 
     m_tRef.begin();
     const bool styleGround = style && (m_style.groundMode > 0.5f || m_style.watercolor > 0.f);
-    if (styleGround && (!useTemporal || strokesOff)) layStyleGround(p, radii);
-    else layUnderpaint(p, cfg, radii, useTemporal && !strokesOff);
+    // m_flatTex describes one source frame. It used to stay "valid" across
+    // frames, styles and images, so a temporal video froze its watercolour
+    // wash (and keylines) at frame 0.
+    m_flatValid = false;
+    if (styleGround && (!useTemporal || strokesOff)) {
+        layStyleGround(p, radii);
+    } else {
+        layUnderpaint(p, cfg, radii, useTemporal && !strokesOff);
+        if (style && m_style.watercolor > 0.f) {
+            // The wash is painted from this frame's source, carried paint or not.
+            const uint32_t gx = divUp(uint32_t(m_w), 16), gy = divUp(uint32_t(m_h), 16);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            m_flat.use();
+            glUniform1i(m_flat.uniform("uPass"), 0);
+            glBindTextureUnit(UNIT_A, m_srcTex);
+            glBindImageTexture(0, m_flatTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA16F);
+            glBindImageTexture(1, m_postTmpTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+            glDispatchCompute(gx, gy, 1);
+            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+            m_flatValid = true;
+        }
+    }
     endStage(m_tRef, m_ms.ref);
 
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, BIND_SEEDS, m_seedBuf);
@@ -1228,6 +1285,12 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
         const uint32_t wanted = uint32_t(std::max(1, cfg.passesPerLayer));
         const uint32_t chunks = std::min(MAX_CHUNKS, std::max(needed, wanted));
         p.chunkCount = float(chunks);
+        if (needed > MAX_CHUNKS && !m_warnedChunks) {
+            fprintf(stderr, "layer %zu: %u cells exceed %u passes of %u strokes; some cells "
+                            "will not be painted (raise Spacing or the brush size)\n",
+                    l, cells, MAX_CHUNKS, SBR_MAX_STROKES);
+            m_warnedChunks = true;
+        }
 
         m_layers[l].radius = radius;
         m_layers[l].grid = float(grid);
@@ -1288,6 +1351,7 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
         endStage(m_tError, m_ms.error);
 
         if (m_debugCells) {
+            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
             struct CellRec { float meanErr; uint32_t best; float maxDiff; float pad; };
             std::vector<CellRec> rec(cells);
             glGetNamedBufferSubData(m_cellBuf, 0, GLsizeiptr(cells * sizeof(CellRec)), rec.data());
@@ -1311,11 +1375,13 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
             printf("\n");
         }
 
-        // Threads past seedCount return immediately, but there is no reason
-        // to launch a full buffer's worth for a pass that can only have
-        // produced cells/chunks seeds.
-        const uint32_t traceBound =
-            std::min(SBR_MAX_STROKES, divUp(cells, chunks) + 1024u);
+        // Enough threads for every seed a pass can hold. Cells go to passes
+        // by hash, so a pass' share is only cells/chunks on average; the old
+        // bound of that plus 1024 was exceeded now and then on big layers,
+        // and trace.comp's draw count then covered strokes no thread had
+        // traced -- leftovers from an earlier pass, or frame, drawn again.
+        // Threads past seedCount return at once, so the margin is cheap.
+        const uint32_t traceBound = std::min(SBR_MAX_STROKES, cells);
 
         for (uint32_t chunk = 0; chunk < chunks; ++chunk) {
             p.chunk = float(chunk);
@@ -1399,6 +1465,7 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
             // Stroke count for the overlay, copied GPU-side. Reading the
             // counter here instead would pull a buffer from video to host
             // memory mid-frame and serialise the whole pipeline.
+            glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
             glCopyNamedBufferSubData(m_counterBuf, m_statsBuf, 0,
                                      GLintptr(l * MAX_CHUNKS + chunk) * 16, 16);
         }
@@ -1406,6 +1473,22 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
 
     // --- relaxation -------------------------------------------------------
     if (wantRelax) relax(p, cfg, radii);
+
+    // --- carried relief ---------------------------------------------------
+    // A temporal frame keeps last frame's paint, so it keeps that paint's
+    // relief too, except where this frame's strokes cover it (canvas.comp
+    // pass 5). Without this the relief was wiped every frame, so it popped
+    // after frame 0 on still footage and blinked on moving footage.
+    if (m_carryValid) {
+        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        m_canvasProg.use();
+        glUniform1i(m_canvasProg.uniform("uPass"), 5);
+        glBindTextureUnit(UNIT_G, m_carryHeightTex);
+        glBindImageTexture(2, m_heightTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R16F);
+        glDispatchCompute(gxi, gyi, 1);
+        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    }
 
     // --- impasto lighting -------------------------------------------------
     // A style with its own finish relights the height field there instead,
@@ -1427,9 +1510,16 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
         endStage(m_tStyle, m_ms.style);
     }
 
-    // Keep this frame's canvas for the next temporal frame.
+    // Everything below and after this frame reads the canvas and the output
+    // image by copy, readback, blit or blended draw, not by image load.
+    glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT |
+                    GL_TEXTURE_FETCH_BARRIER_BIT);
+
+    // Keep this frame's canvas and relief for the next temporal frame.
     glCopyImageSubData(m_canvasTex, GL_TEXTURE_2D, 0, 0, 0, 0,
                        m_prevCanvasTex, GL_TEXTURE_2D, 0, 0, 0, 0, m_w, m_h, 1);
+    glCopyImageSubData(m_heightTex, GL_TEXTURE_2D, 0, 0, 0, 0,
+                       m_prevHeightTex, GL_TEXTURE_2D, 0, 0, 0, 0, m_w, m_h, 1);
     m_havePrev = true;
     glQueryCounter(m_tsQ[1], GL_TIMESTAMP);
 }
@@ -1441,9 +1531,8 @@ std::vector<unsigned char> Pipeline::readCanvas() const {
     return px;
 }
 
-void Pipeline::blitToScreen(int x, int y, int w, int h, int fbW, int fbH,
+void Pipeline::blitToScreen(int x, int y, int w, int h,
                             ViewMode mode, const ViewXform& xf) const {
-    (void)fbW; (void)fbH;
     if (m_w <= 0 || m_h <= 0 || w <= 0 || h <= 0) return;
 
     // Fit preserves aspect. It did not before, which stretched every preview to
@@ -1518,7 +1607,7 @@ void Pipeline::blitToScreen(int x, int y, int w, int h, int fbW, int fbH,
 void Pipeline::dumpStrokes(int n) const {
     if (n <= 0) return;
 
-    // Half-float decode: the vertex buffer is packHalf2x16 and there is no
+    // Half-float decode: radius and arc are packHalf2x16 and there is no
     // host-side equivalent in the standard library before C++23.
     auto h2f = [](uint16_t hb) {
         const uint32_t s = (hb >> 15) & 1u, e = (hb >> 10) & 0x1fu, m = hb & 0x3ffu;
@@ -1532,8 +1621,16 @@ void Pipeline::dumpStrokes(int n) const {
         return std::pair<float, float>{h2f(uint16_t(packed & 0xffffu)),
                                        h2f(uint16_t(packed >> 16))};
     };
+    // Positions are 16-bit fixed point over [-0.25, 1.25] of the image
+    // (common.glsl packPos).
+    auto unpos = [&](uint32_t packed) {
+        const float u = float(packed & 0xffffu) / 65535.f, v = float(packed >> 16) / 65535.f;
+        return std::pair<float, float>{(u * 1.5f - 0.25f) * float(width()),
+                                       (v * 1.5f - 0.25f) * float(height())};
+    };
 
     std::vector<uint32_t> hdr(size_t(n) * 4);
+    glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
     glGetNamedBufferSubData(m_headerBuf, 0, GLsizeiptr(hdr.size() * 4), hdr.data());
     std::vector<uint32_t> vtx(size_t(n) * SBR_MAX_VERTS * 2);
     glGetNamedBufferSubData(m_vertexBuf, 0, GLsizeiptr(vtx.size() * 4), vtx.data());
@@ -1544,7 +1641,7 @@ void Pipeline::dumpStrokes(int n) const {
         std::memcpy(&totalLen, &hdr[size_t(i) * 4 + 3], 4);
         printf("stroke %d: %u pts, %.1f px long\n", i, count, totalLen);
         for (uint32_t k = 0; k < count && k < SBR_MAX_VERTS; ++k) {
-            const auto pos = unhalf(vtx[(size_t(i) * SBR_MAX_VERTS + k) * 2 + 0]);
+            const auto pos = unpos(vtx[(size_t(i) * SBR_MAX_VERTS + k) * 2 + 0]);
             const auto ra  = unhalf(vtx[(size_t(i) * SBR_MAX_VERTS + k) * 2 + 1]);
             printf("   (%.1f, %.1f) r=%.2f arc=%.1f\n", pos.first, pos.second,
                    ra.first, ra.second);

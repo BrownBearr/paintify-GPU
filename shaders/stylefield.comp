@@ -29,7 +29,7 @@ float imgAngle(ivec2 q, out float mag) {
     ivec2 size = ivec2(IMG_SIZE);
     vec3 g = texelFetch(uGrad, clamp(q, ivec2(0), size - 1), 0).rgb;
     mag = g.z;
-    return atan(g.x, -g.y);   // angle of perp(g) = (-gy, gx)
+    return atanSafe(g.x, -g.y);   // angle of perp(g) = (-gy, gx)
 }
 
 float curlAngle(vec2 p) {
@@ -37,7 +37,7 @@ float curlAngle(vec2 p) {
     float e = 1.0;
     float dx = fbm((p + vec2(e, 0.0)) / sc, 3, 601u) - fbm((p - vec2(e, 0.0)) / sc, 3, 601u);
     float dy = fbm((p + vec2(0.0, e)) / sc, 3, 601u) - fbm((p - vec2(0.0, e)) / sc, 3, 601u);
-    return atan(-dx, dy);     // streamline of the stream function: (dpsi/dy, -dpsi/dx)
+    return atanSafe(-dx, dy);     // streamline of the stream function: (dpsi/dy, -dpsi/dx)
 }
 
 float fallbackAngle(vec2 p) {
@@ -69,7 +69,7 @@ void main() {
         vec2 dv = p - c;
         dv.y /= 1.1;
         float r = length(dv) / max(IMG_SIZE.x, IMG_SIZE.y);
-        float a = atan(dv.y, dv.x) + 0.5 * PI + ST_VORTEX_SPIRAL;
+        float a = atanSafe(dv.y, dv.x) + 0.5 * PI + ST_VORTEX_SPIRAL;
         float wv = exp(-pow(r / max(ST_VORTEX_RADIUS, 1e-3), 2.0)) * mixW;
         acc = acc * (0.95 - 0.9 * wv) + d2(a) * (0.05 + 0.9 * wv);
     } else if (mode == 2) {
@@ -83,7 +83,7 @@ void main() {
         float as_ = imgAngle(sp, ms);
         float cs = clamp(ms / max(ST_COHERENCE_MIN, 1e-4), 0.0, 1.0);
         vec2 sd = d2(as_) * cs + d2(fallbackAngle(vec2(sp))) * (1.0 - cs);
-        float a = 0.5 * atan(sd.y, sd.x);
+        float a = 0.5 * atanSafe(sd.y, sd.x);
         a += (hash01(id) * 2.0 - 1.0) * ST_PATCH_JITTER;
         if (ST_PATCH_QUANT > 0.0) a = floor(a / ST_PATCH_QUANT + 0.5) * ST_PATCH_QUANT;
         acc = mix(acc, d2(a), mixW);
@@ -102,7 +102,7 @@ void main() {
         acc = mix(acc, d2(radians(ST_FALLBACK_ANGLE)), mixW);
     }
 
-    float ang = 0.5 * atan(acc.y, acc.x) + layerB().z;   // e.g. pastel cross-hatching
+    float ang = 0.5 * atanSafe(acc.y, acc.x) + layerB().z;   // e.g. pastel cross-hatching
     if (ST_PERTURB > 0.0) ang += ST_PERTURB * fbm(p / max(ST_PERTURB_SCALE, 4.0), 3, 621u);
 
     float M = max(mag, ST_MIN_FIELD_MAG);

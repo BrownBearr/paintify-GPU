@@ -54,7 +54,7 @@ void main() {
     vec3 k = imageLoad(uFlat, px).rgb;
     vec3 c = styleColor(k, 0u, false);
     float label;
-    int n = int(ST_PAL_COUNT);
+    int n = int(clamp(ST_PAL_COUNT, 0.0, 16.0));   // a loop bound from a file
     if (n > 0 && ST_POSTERIZE < 0.5) {
         int idx = paletteNearest(rgb2lab(c), 1.0);   // keep the value structure
         c = bkPal[idx].rgb;

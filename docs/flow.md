@@ -25,8 +25,7 @@ effect, a knob that did nothing on moving footage.
 everything else about the design.
 
 The architecture carries an image between frames — there is no persistent
-stroke pool spanning frames (the relaxation pool is rebuilt every frame, and
-`SBR_SLAB` in `params.h` is vestigial). So this stage advects *the image of the
+stroke pool spanning frames (the relaxation pool is rebuilt every frame). So this stage advects *the image of the
 painting*. It does not:
 
 - re-orient a stroke to the new flow field;

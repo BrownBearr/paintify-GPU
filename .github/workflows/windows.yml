@@ -8,6 +8,16 @@ on:
   workflow_dispatch:
   workflow_call:   # release.yml builds the ZIP through this workflow
 
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the run it replaces. main gets a
+# group per run, so a build that a release depends on is never cancelled; the
+# workflow name in the key keeps release.yml's calls apart from these runs.
+concurrency:
+  group: ${{ format('{0}-windows-{1}', github.workflow, github.ref == 'refs/heads/main' && github.run_id || github.ref) }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: x64

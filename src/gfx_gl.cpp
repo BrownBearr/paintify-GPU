@@ -13,7 +13,7 @@ void windowHints(bool visible) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, GLFW_TRUE);
+    glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, glu::debugRequested() ? GLFW_TRUE : GLFW_FALSE);
     if (!visible) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
 }
 
@@ -78,5 +78,8 @@ void imguiRender() { ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData()); }
 void present(GLFWwindow* win) { glfwSwapBuffers(win); }
 
 ImTextureID textureId(GLuint tex) { return ImTextureID(intptr_t(tex)); }
+
+WorkScope::WorkScope() = default;
+WorkScope::~WorkScope() = default;
 
 } // namespace gfx

@@ -1,18 +1,30 @@
+# Build trees
 build/
+build-*/
+out/
+dist/
+vcpkg_installed/
+CMakeUserPresets.json
+build.log
+
+# Paintify output written next to the working directory
 frames/
 frames_out/
 painted/
 *.png
-!brushes/atlas.png
 !assets/icon/*.png
+out.mp4
+painted.mp4
 assets/test.jpg
-docs/*.png
-implementation_plan.md
-task.md
 imgui.ini
-build.log
-docs/paintify/*.mp4
+
+# Editors and OS
+.vs/
+.vscode/
+.idea/
+.DS_Store
 __pycache__/
 
-build-review/
-dist/
+# Scratch notes
+implementation_plan.md
+task.md
