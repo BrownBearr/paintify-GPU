@@ -66,6 +66,8 @@ Set `PAINTIFY_GL_DEBUG=1` to get OpenGL debug output in a release build; debug b
 - Windows CI builds the app but cannot render (no GPU on the runner); macOS CI renders every brush.
 - Video input needs ffmpeg and ffprobe on PATH; still images do not.
 - HDR video is tone-mapped by ffmpeg's default conversion, so it looks flat. Paintify warns when it opens one.
+- Transparent images are laid on white; output images and video have no alpha.
+- Photos over 24 MP (or 8192 px on a side) are scaled down on load: the renderer holds about 120 bytes of GPU memory per pixel.
 - Era looks: `--style` applies a brush's marks only, not the palette, ground or finish of that era (see above).
 
 The renderer was ported from [PainterlyImageCreatorWeb](https://github.com/BrownBearr/PainterlyImageCreatorWeb). See [the comparison notes](comparison.md) for the original GPU/CPU reference analysis, and [the roadmap](roadmap.md) for what comes next.
