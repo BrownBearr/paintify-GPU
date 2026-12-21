@@ -93,7 +93,8 @@ private:
     std::string m_lastError;
 };
 
-// Image files in a directory, sorted, for batch and frame-sequence mode.
+// Image files in a directory, in natural order (frame2 before frame10), for
+// batch and frame-sequence mode.
 std::vector<std::string> listImages(const std::string& dir);
 
 // Path classification, so the drop handler and the GUI agree on what a file is.

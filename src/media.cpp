@@ -300,9 +300,12 @@ bool Writer::open(const std::string& path, int w, int h, const EncodeOptions& op
     // Audio comes from the original file as a second input. `0:v` and `1:a?`
     // map our frames plus the source's audio if it has any -- the trailing `?`
     // makes the audio mapping optional, so a silent input still encodes.
+    // No -shortest: the frames already span the source's video, and ffmpeg
+    // 6's -shortest ends the video up to a few frames before the audio does
+    // (worse at low rates: 10 fps lost 3 of 20 frames).
     const bool gif = (ext == ".gif");
     if (!opt.audioFrom.empty() && !gif) {
-        cmd += " -i " + q(opt.audioFrom) + " -map 0:v -map 1:a:0? -shortest";
+        cmd += " -i " + q(opt.audioFrom) + " -map 0:v -map 1:a:0?";
         if (audioCopyOk(ext, opt.audioCodec)) cmd += " -c:a copy";
         else if (webm)                        cmd += " -c:a libopus -b:a 160k";
         else                                  cmd += " -c:a aac -b:a 192k";
@@ -380,6 +383,40 @@ bool isVideoExtension(const std::string& path) {
            e == ".mpg" || e == ".mpeg" || e == ".ts";
 }
 
+namespace {
+
+// "frame2" before "frame10": digit runs compare by value, the rest byte by
+// byte. Numbered frames are often not zero-padded, and a plain sort plays
+// 1, 10, 11, 2, ... in a frame sequence.
+bool naturalLess(const std::string& a, const std::string& b) {
+    auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (digit(a[i]) && digit(b[j])) {
+            size_t i0 = i, j0 = j;
+            while (i0 < a.size() && a[i0] == '0') ++i0;   // leading zeros
+            while (j0 < b.size() && b[j0] == '0') ++j0;
+            size_t i1 = i0, j1 = j0;
+            while (i1 < a.size() && digit(a[i1])) ++i1;
+            while (j1 < b.size() && digit(b[j1])) ++j1;
+            const size_t la = i1 - i0, lb = j1 - j0;
+            if (la != lb) return la < lb;                  // more digits, bigger
+            const int c = a.compare(i0, la, b, j0, lb);
+            if (c != 0) return c < 0;
+            i = i1;
+            j = j1;
+        } else {
+            if (a[i] != b[j]) return (unsigned char)a[i] < (unsigned char)b[j];
+            ++i;
+            ++j;
+        }
+    }
+    if ((i < a.size()) != (j < b.size())) return j < b.size();   // prefix first
+    return a < b;   // equal by value ("07" vs "7"): any fixed order will do
+}
+
+} // namespace
+
 std::vector<std::string> listImages(const std::string& dir) {
     namespace fs = std::filesystem;
     std::vector<std::string> out;
@@ -392,7 +429,7 @@ std::vector<std::string> listImages(const std::string& dir) {
         const std::string p = it->path().string();
         if (isImageExtension(p)) out.push_back(p);
     }
-    std::sort(out.begin(), out.end());
+    std::sort(out.begin(), out.end(), naturalLess);
     return out;
 }
 
