@@ -49,8 +49,8 @@ Choose from more than twenty brushes inspired by the history of painting: Van Go
 
 1. **Download** Paintify for Mac or Windows and open it.
 2. **Import** an image, a video, or a whole folder of images. Drag and drop works too.
-3. **Shape the look.** Pick a brush, then adjust stroke size, length, curvature, paint thickness and lighting until it looks right. A split view shows the original and the painting side by side as you work.
-4. **Export** a PNG, a batch of paintings, or a painted video.
+3. **Shape the look.** Pick a brush, then adjust stroke size, length, curvature, paint thickness and lighting until it looks right. Drag the split view to wipe between the original and the painting as you work.
+4. **Export** an image (PNG, JPG, BMP or TGA), a batch of paintings, or a painted video (MP4, MOV, MKV, WebM or GIF).
 
 <p align="center">
   <img src="docs/media/app.jpg" width="900" alt="The Paintify window: a split view of the original and painted espresso cup, with brush and stroke controls on the right">
@@ -75,7 +75,7 @@ Choose from more than twenty brushes inspired by the history of painting: Van Go
 | | |
 |---|---|
 | **Mac** (macOS 12 or later) | One line in Terminal, below. Apple silicon and Intel. |
-| **Windows** (10 or 11, 64-bit) | [Windows ZIP](https://github.com/BrownBearr/paintify-GPU/releases/latest) |
+| **Windows** (10 or 11, 64-bit, graphics card with OpenGL 4.6) | [Windows ZIP](https://github.com/BrownBearr/paintify-GPU/releases/latest) |
 
 **Mac:** open **Terminal** (press ⌘ Space and type Terminal), paste this line and press Return:
 
@@ -83,7 +83,7 @@ Choose from more than twenty brushes inspired by the history of painting: Van Go
 curl -fsSL https://raw.githubusercontent.com/BrownBearr/paintify-GPU/main/install.sh | bash
 ```
 
-Paintify installs into Applications and opens straight away. Run the same line again any time to update. (Prefer a DMG? It's on the [releases page](https://github.com/BrownBearr/paintify-GPU/releases/latest), but macOS will block it on first launch until the app is registered with Apple.)
+Paintify installs into Applications and opens straight away. Run the same line again any time to update; it asks a running Paintify to quit first. (Prefer a DMG? It's on the [releases page](https://github.com/BrownBearr/paintify-GPU/releases/latest), but macOS will block it on first launch until the app is registered with Apple.)
 
 **Windows:** unzip the folder anywhere and double-click `run.bat`. If Windows SmartScreen appears, choose **More info > Run anyway**.
 

@@ -10,9 +10,9 @@ Run tools\build.bat, then double-click run.bat. Drag an image or video onto run.
 
 To launch it like any installed app, run tools\install.bat. It builds Paintify, installs it to %LOCALAPPDATA%\Programs\Paintify (no admin rights), and adds a Start menu shortcut, so it opens from Start or by typing "Paintify" in Windows search. Run it again after pulling changes to update; tools\install.bat -Uninstall removes it. The shortcut starts in Pictures\Paintify, so the default export folder is created there.
 
-The editor is organized as Source → Brush texture → Stroke size → Stroke placement and path → Paint and colour → Video frame coherence → Export. **Size preset** changes only the coarse-to-fine brush radii. **Save look** and **Load look** save the complete editable settings to an .sbr file. Old .sbr files retain their saved full-look settings. Choosing a new brush clears their legacy artistic effects and per-layer overrides; radius and core path controls remain editable.
+The inspector has two tabs. **Look** holds the sections Brush, Strokes, Colour, Ground & finish and (for video) Video motion; **Export** holds the output settings. **Stroke size** changes only the coarse-to-fine brush radii (the numbers are radii, so a stroke is about twice as wide). **Save look...** and **Open look...** store the complete editable settings in an .sbr file. Old .sbr files keep their saved full-look settings; choosing a new brush clears their legacy artistic effects and per-layer overrides, while radius and core path controls stay editable. Unknown keys from a newer version are skipped with a warning, not rejected.
 
-The **stroke spacing** control sets candidate cell pitch to approximately radius × spacing. Higher values yield fewer candidate strokes. Stroke path controls alter geometry: maximum and minimum path length, curvature, and the image direction field govern tracing. **Keep strokes between frames** appears for video, reuses stable paint, and repaints moving areas. Switching it off also disables coherence for video export.
+**Spacing** sets the candidate cell pitch to about radius × spacing, so higher values give fewer strokes. Min and max length, curvature and the image direction field govern how each stroke is traced. **Steady strokes** (Video motion) reuses paint where nothing moved and turns on motion tracking; Play turns it on automatically, and switching it off also disables coherence for video export.
 
 ## macOS
 
@@ -45,7 +45,7 @@ On Windows this app requires an OpenGL 4.6 GPU. Build with MSVC Build Tools, CMa
     cmake --install build --prefix dist\Paintify
     cpack --config build\CPackConfig.cmake -B dist
 
-The ZIP contains paintify.exe, its linked runtime DLLs, shaders, run.bat, and this README. Shader loading prefers the folder beside the executable, so the release can run outside the source checkout. Video import/export also requires ffmpeg and ffprobe on PATH; image editing does not.
+The ZIP contains paintify.exe, its runtime DLLs, shaders, fonts, licence notices, run.bat and the project README. Shader loading prefers the folder beside the executable, so the release can run outside the source checkout. Video import/export also requires ffmpeg and ffprobe on PATH; image editing does not.
 
 ## Command line
 
@@ -57,17 +57,15 @@ The ZIP contains paintify.exe, its linked runtime DLLs, shaders, run.bat, and th
 
 --style chooses a brush texture. --preset chooses a radius set; legacy names such as impressionist remain accepted. --style-scale is an optional procedural brush width multiplier. --help lists the rest of the painting, video, and export flags.
 
-## Functional audit
+Output format follows the extension: `--out x.jpg` writes a JPEG, and a video `--out` of .mp4, .mov, .mkv, .webm or .gif picks a matching encoder (H.264, VP9 for WebM, a palette GIF). Phone photos are turned upright from their EXIF orientation, and images larger than 8192 px or 24 MP are scaled down on load.
 
-| Workflow | Status |
-|---|---|
-| Still image rendering and PNG export | Working |
-| Batch images and frame sequences | Working; write failures now stop the job |
-| Video playback and export | Working when ffmpeg and ffprobe are installed |
-| .sbr save/load | Working with the existing version 1 layout |
-| Per-era brush marks | Working; historical full looks remain loadable from older saved files |
-| Field, colour, ground, and finish controls | Advanced controls; some effects depend on their parent mode |
-| Portable Windows ZIP | Builds with executable, runtime DLL, shaders, and launcher |
-| macOS app and DMG | Metal backend; built, painted with every brush style and packaged by CI on arm64 and Intel |
+Set `PAINTIFY_GL_DEBUG=1` to get OpenGL debug output in a release build; debug builds always have it.
+
+## Known limitations
+
+- Windows CI builds the app but cannot render (no GPU on the runner); macOS CI renders every brush.
+- Video input needs ffmpeg and ffprobe on PATH; still images do not.
+- HDR video is tone-mapped by ffmpeg's default conversion, so it looks flat. Paintify warns when it opens one.
+- Era looks: `--style` applies a brush's marks only, not the palette, ground or finish of that era (see above).
 
 The renderer was ported from [PainterlyImageCreatorWeb](https://github.com/BrownBearr/PainterlyImageCreatorWeb). See [the comparison notes](comparison.md) for the original GPU/CPU reference analysis.
