@@ -68,4 +68,4 @@ Set `PAINTIFY_GL_DEBUG=1` to get OpenGL debug output in a release build; debug b
 - HDR video is tone-mapped by ffmpeg's default conversion, so it looks flat. Paintify warns when it opens one.
 - Era looks: `--style` applies a brush's marks only, not the palette, ground or finish of that era (see above).
 
-The renderer was ported from [PainterlyImageCreatorWeb](https://github.com/BrownBearr/PainterlyImageCreatorWeb). See [the comparison notes](comparison.md) for the original GPU/CPU reference analysis.
+The renderer was ported from [PainterlyImageCreatorWeb](https://github.com/BrownBearr/PainterlyImageCreatorWeb). See [the comparison notes](comparison.md) for the original GPU/CPU reference analysis, and [the roadmap](roadmap.md) for what comes next.
