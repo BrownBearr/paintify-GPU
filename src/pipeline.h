@@ -9,7 +9,7 @@
 
 // What the window shows. Source and Split exist so you can see what you fed in
 // next to what came out -- tuning by memory of the input is guesswork.
-enum class ViewMode { Painted, Source, Split, Reference, Error };
+enum class ViewMode { Painted, Source, Split };
 
 // How the canvas is framed in the window.
 //
@@ -55,7 +55,6 @@ public:
     // The brushkit style. Persists across renders; `enabled == 0` (the
     // default) is the classic rendering pipeline.
     void setStyle(const StyleParams& s) { m_style = s; }
-    const StyleParams& style() const { return m_style; }
 
     // (Re)generates the brush tiles for a set of radii. Called whenever the
     // radii or bristle density change; costs well under a millisecond.
@@ -82,7 +81,7 @@ public:
     // Reads the canvas back as RGBA8, top-row-first.
     std::vector<unsigned char> readCanvas() const;
 
-    void blitToScreen(int x, int y, int w, int h, int fbW, int fbH,
+    void blitToScreen(int x, int y, int w, int h,
                       ViewMode mode = ViewMode::Painted,
                       const ViewXform& xf = ViewXform{}) const;
     // Colour of the letterbox around the image in blitToScreen (the canvas
@@ -139,7 +138,6 @@ public:
 
     int width() const { return m_w; }
     int height() const { return m_h; }
-    GLuint canvasTexture() const { return m_canvasTex; }
     // What to show / save / send: the finished image when a style's finish and
     // post chain ran, otherwise the canvas itself (the original behaviour).
     GLuint outputTexture() const { return m_outputIsFinal ? m_finalTex : m_canvasTex; }

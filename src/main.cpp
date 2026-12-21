@@ -62,7 +62,7 @@ constexpr int kPresetCount = int(sizeof(kPresets) / sizeof(kPresets[0]));
 using paramfile::parseRadii;
 using paramfile::radiiToString;
 
-void applyPreset(const Preset& pr, TuningParams&, RenderConfig& cfg, std::string* radiiText) {
+void applyPreset(const Preset& pr, RenderConfig& cfg, std::string* radiiText) {
     cfg.radii = parseRadii(pr.radii);
     if (radiiText) *radiiText = radiiToString(cfg.radii);
 }
@@ -823,7 +823,7 @@ int main(int argc, char** argv) {
     std::string radiiText = radiiToString(cfg.radii);
 
     int presetIdx = 0;
-    applyPreset(kPresets[0], params, cfg, &radiiText);
+    applyPreset(kPresets[0], cfg, &radiiText);
     if (!opt.preset.empty()) {
         bool found = false;
         for (int i = 0; i < kPresetCount; ++i) {
@@ -834,7 +834,7 @@ int main(int argc, char** argv) {
                 (i == 3 && opt.preset == "wash") ||
                 (i == 4 && opt.preset == "pointillist")) {
                 presetIdx = i;
-                applyPreset(kPresets[i], params, cfg, &radiiText);
+                applyPreset(kPresets[i], cfg, &radiiText);
                 found = true;
                 break;
             }
@@ -1119,6 +1119,19 @@ int main(int argc, char** argv) {
 
     bool temporal = params.frameDiffThreshold > 0.f;
     bool temporalChoiceMade = false;
+    // One switch for steady strokes, wherever it is flipped from: the toggle,
+    // the export notice and Play all used to differ, and only Play turned on
+    // motion tracking, so an exported clip could be steadier in preview than
+    // in the file.
+    auto setSteady = [&](bool on) {
+        temporal = on;
+        if (on) {
+            if (params.frameDiffThreshold <= 0.f) params.frameDiffThreshold = 12.f;
+            if (cfg.flowLevels <= 0) cfg.flowLevels = 4;
+        } else {
+            params.frameDiffThreshold = 0.f;
+        }
+    };
     bool tensorOn = params.tensorSigma > 0.f;
     // The Amount slider's value survives the toggle: switching smoothing off
     // and on again returns to the same amount, and on means a visible 2 px
@@ -1211,9 +1224,7 @@ int main(int argc, char** argv) {
                 gui.status = "Steady strokes turned on for playback";
                 gui.statusIsError = false;
             }
-            temporal = true;
-            if (params.frameDiffThreshold <= 0.f) params.frameDiffThreshold = 12.f;
-            if (cfg.flowLevels <= 0) cfg.flowLevels = 4;
+            setSteady(true);
         }
         return true;
     };
@@ -1489,7 +1500,7 @@ int main(int argc, char** argv) {
             if (ui::BeginSelect("Brush##picker", sl[size_t(guiStyle)].name, 0.f, ui::px(ui::M.pickerMaxH))) {
                 for (int i = 0; i < int(sl.size()); ++i) {
                     char sub[160];
-                    if (i == 0) snprintf(sub, sizeof(sub), "Original tile brush");
+                    if (i == 0) snprintf(sub, sizeof(sub), "Classic tile brush");
                     else snprintf(sub, sizeof(sub), "%s  \xC2\xB7  %s", sl[size_t(i)].era,
                                   sl[size_t(i)].years);
                     if (ui::SelectItem(sl[size_t(i)].name, i == guiStyle, sub)) {
@@ -1520,7 +1531,7 @@ int main(int argc, char** argv) {
                             "finish keep their values.",
                             sl[size_t(guiStyle)].era, sl[size_t(guiStyle)].artists);
             else
-                ui::Caption("Original tile brush. Tune its texture below.");
+                ui::Caption("Classic tile brush. Tune its texture below.");
             if (customLookActive)
                 ui::Notice(ui::Tone::Accent, "A loaded look is active. Choosing a brush clears "
                                              "its effects.");
@@ -1543,7 +1554,7 @@ int main(int argc, char** argv) {
                         if (ui::SelectItem(kPresets[i].name, i == match, sub)) {
                             auto apply = [&, i]() {
                                 presetIdx = i;
-                                applyPreset(kPresets[presetIdx], params, cfg, &radiiText);
+                                applyPreset(kPresets[presetIdx], cfg, &radiiText);
                                 cfg.layerSpecs.clear();
                                 snprintf(radiiBuf, sizeof(radiiBuf), "%s", radiiText.c_str());
                                 syncTensor();
@@ -1580,7 +1591,7 @@ int main(int argc, char** argv) {
                 sf("Paint load", &s.load, 0.1f, 1.f, "%.2f", &brushDef.load,
                    "Less paint gives broken, dry strokes.");
                 sf("Paint thickness", &s.impasto, 0.f, 2.f, "%.2f", &brushDef.impasto,
-                   "Raised paint height, lit by Brush relief in Ground & finish.");
+                   "Raised paint height, lit by Relief strength under Finish effects in Ground & finish.");
                 if (ui::Disclosure("Advanced##brush")) {
                     ui::GroupLabel("Bristles");
                     sf("Bristle clumping", &s.bristleClump, 0.f, 1.f, "%.2f", &brushDef.bristleClump);
@@ -1840,7 +1851,7 @@ int main(int argc, char** argv) {
             if (ui::Toggle("Steady strokes", &temporal,
                            "Reuses paint where nothing moved, which stops flicker.")) {
                 temporalChoiceMade = true;
-                params.frameDiffThreshold = temporal ? 12.f : 0.f;
+                setSteady(temporal);
                 pipe.resetTemporal();
             }
             ui::BeginDisabledWhy(!temporal, "Turn on Steady strokes first.");
@@ -1973,9 +1984,8 @@ int main(int argc, char** argv) {
                                                  "painted from scratch and the video will "
                                                  "shimmer.");
                     if (ui::Button("Turn on steady strokes")) {
-                        temporal = true;
                         temporalChoiceMade = true;
-                        params.frameDiffThreshold = 12.f;
+                        setSteady(true);
                         pipe.resetTemporal();
                     }
                 }
@@ -2963,7 +2973,7 @@ int main(int argc, char** argv) {
 
         ImGui::Render();
         clearFrame(L);
-        pipe.blitToScreen(L.fbX, L.fbY, L.fbW, L.fbH, L.fbTotalW, L.fbTotalH, shown, viewCtl.xf);
+        pipe.blitToScreen(L.fbX, L.fbY, L.fbW, L.fbH, shown, viewCtl.xf);
         gfx::imguiRender();
 
         if (snapshotRequested) {
@@ -3057,7 +3067,7 @@ int main(int argc, char** argv) {
                 const Layout PL = computeLayout();
                 gfx::beginFrame(win);
                 clearFrame(PL);
-                pipe.blitToScreen(PL.fbX, PL.fbY, PL.fbW, PL.fbH, PL.fbTotalW, PL.fbTotalH,
+                pipe.blitToScreen(PL.fbX, PL.fbY, PL.fbW, PL.fbH,
                                   view, viewCtl.xf);
 
                 gfx::imguiNewFrame();

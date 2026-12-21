@@ -1486,9 +1486,8 @@ std::vector<unsigned char> Pipeline::readCanvas() const {
     return px;
 }
 
-void Pipeline::blitToScreen(int x, int y, int w, int h, int fbW, int fbH,
+void Pipeline::blitToScreen(int x, int y, int w, int h,
                             ViewMode mode, const ViewXform& xf) const {
-    (void)fbW; (void)fbH;
     if (m_w <= 0 || m_h <= 0 || w <= 0 || h <= 0) return;
 
     // Fit preserves aspect. It did not before, which stretched every preview to

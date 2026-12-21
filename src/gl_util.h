@@ -52,6 +52,10 @@ struct GpuTimer {
 
 GLuint createTexture2D(int w, int h, GLenum internalFormat, bool mips = false);
 GLuint createBuffer(GLenum target, GLsizeiptr bytes, const void* data, GLenum usage);
+// Debug builds, or PAINTIFY_GL_DEBUG set in the environment. A debug context
+// with synchronous output costs real time on some drivers, so release builds
+// leave it off unless asked.
+bool   debugRequested();
 void   enableDebugOutput();
 
 } // namespace glu

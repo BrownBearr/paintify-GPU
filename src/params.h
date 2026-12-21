@@ -8,9 +8,6 @@
 static constexpr uint32_t SBR_MAX_STROKES = 200000u;   // per chunk
 static constexpr uint32_t SBR_MAX_VERTS   = 33u;       // polyline points, matches MAX_VERTS
 static constexpr uint32_t SBR_MAX_LAYERS  = 8u;
-// Temporal mode keeps one persistent seed slab per layer, double-buffered so a
-// frame reads last frame's strokes while it writes this frame's survivors.
-static constexpr uint32_t SBR_SLAB        = 65536u;
 // Frame-wide stroke pool, for relaxation. Holds every stroke of a frame, not
 // just one pass': 32 B/header plus 33 points x 8 B, so 256K strokes is ~71 MB.
 static constexpr uint32_t SBR_POOL_MAX    = 262144u;
@@ -76,11 +73,12 @@ struct TuningParams {
     float relaxIter = 0.f;          // current iteration, set by the pipeline
     float relaxCandidates = 6.f;    // trial moves per stroke per iteration
     float relaxRemove = 0.f;        // > 0 enables removal; 1.0 = break even
-    // 0 folds the frame counter into every stroke's hash, so a stroke's
+    // 1 folds the frame counter into every stroke's hash, so a stroke's
     // jitter and brush tile are redrawn each frame. That is what worker.js
     // does (it uses Math.random()), and on video it guarantees the strokes
-    // boil even where the picture is identical. 1 hashes from position only,
-    // which makes a still reproducible and a static region stable.
+    // boil even where the picture is identical. 0, the default, hashes from
+    // position only, which makes a still reproducible and a static region
+    // stable.
     float jitterPerFrame = 0.f;
     // Edge Tangent Flow neighbourhood radius, in pixels. Kang 2007 uses 5.
     // The iteration count is host-side (RenderConfig::etfIterations) because

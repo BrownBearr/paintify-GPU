@@ -1,6 +1,7 @@
 #include "gl_util.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sys/stat.h>
 #include <filesystem>
@@ -292,7 +293,17 @@ static void APIENTRY debugCb(GLenum, GLenum type, GLuint, GLenum severity,
 
 #endif
 
+bool debugRequested() {
+#ifndef NDEBUG
+    return true;
+#else
+    static const bool on = std::getenv("PAINTIFY_GL_DEBUG") != nullptr;
+    return on;
+#endif
+}
+
 void enableDebugOutput() {
+    if (!debugRequested()) return;
 #ifdef __APPLE__
     // The Metal layer reports its own errors on stderr.
 #else
