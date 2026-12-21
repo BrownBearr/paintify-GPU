@@ -30,7 +30,7 @@ layout(std430, binding = 5) restrict writeonly buffer IndirectBuf {
 layout(std430, binding = 8) restrict buffer PoolCounterBuf { PoolCounters pool; };
 
 void storeVertex(uint slot, vec2 pos, float radius, float arc) {
-    verts[slot] = uvec2(packHalf2x16(pos), packHalf2x16(vec2(radius, arc)));
+    verts[slot] = uvec2(packPos(pos), packHalf2x16(vec2(radius, arc)));
 }
 
 void main() {
@@ -121,7 +121,7 @@ void main() {
         // curvature < 1 that weighting is part of the curve's shape.
         nd = curv * nd + (1.0 - curv) * last;
         float nm = length(nd);
-        if (nm < 1e-6) break;
+        if (!(nm > 1e-6)) break;   // also stops on NaN, which `<` lets through
         nd /= nm;
 
         if (angleJitterRad > 0.0) {

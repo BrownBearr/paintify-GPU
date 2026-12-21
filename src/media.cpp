@@ -300,27 +300,37 @@ bool Writer::open(const std::string& path, int w, int h, const EncodeOptions& op
     // Audio comes from the original file as a second input. `0:v` and `1:a?`
     // map our frames plus the source's audio if it has any -- the trailing `?`
     // makes the audio mapping optional, so a silent input still encodes.
-    if (!opt.audioFrom.empty()) {
+    const bool gif = (ext == ".gif");
+    if (!opt.audioFrom.empty() && !gif) {
         cmd += " -i " + q(opt.audioFrom) + " -map 0:v -map 1:a:0? -shortest";
         if (audioCopyOk(ext, opt.audioCodec)) cmd += " -c:a copy";
         else if (webm)                        cmd += " -c:a libopus -b:a 160k";
         else                                  cmd += " -c:a aac -b:a 192k";
     }
 
-    // yuv420p because most players decode nothing else. It needs even
-    // dimensions, so an odd frame gets one padded row or column rather than a
-    // failed export. The RGB->YUV matrix is BT.709 and the stream says so:
-    // left untagged, players guess BT.709 for HD while swscale converts with
-    // BT.601, and every hue shifts a little.
-    cmd += " -vf " + q("pad=ceil(iw/2)*2:ceil(ih/2)*2,"
-                       "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p");
-    cmd += " -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv";
+    if (gif) {
+        // GIF has no audio and 256 colours: build one palette for the whole
+        // clip and dither into it, which is far cleaner than the default
+        // web palette. Looping forever is what people expect of a GIF.
+        cmd += " -vf " + q("split[a][b];[a]palettegen=stats_mode=diff[p];"
+                           "[b][p]paletteuse=dither=sierra2_4a");
+        cmd += " -loop 0";
+    } else {
+        // yuv420p because most players decode nothing else. It needs even
+        // dimensions, so an odd frame gets one padded row or column rather than a
+        // failed export. The RGB->YUV matrix is BT.709 and the stream says so:
+        // left untagged, players guess BT.709 for HD while swscale converts with
+        // BT.601, and every hue shifts a little.
+        cmd += " -vf " + q("pad=ceil(iw/2)*2:ceil(ih/2)*2,"
+                           "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p");
+        cmd += " -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv";
+    }
     if (webm) {
         // WebM takes VP8/VP9/AV1 only. -b:v 0 makes VP9's -crf constant quality.
         cmd += " -c:v libvpx-vp9 -b:v 0 -crf ";
         cmd += crf;
         cmd += " -row-mt 1";
-    } else {
+    } else if (!gif) {
         cmd += " -c:v " + q(opt.codec) + " -preset " + q(opt.preset) + " -crf " + crf;
         if (ext == ".mp4" || ext == ".m4v" || ext == ".mov") cmd += " -movflags +faststart";
     }

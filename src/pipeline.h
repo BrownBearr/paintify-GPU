@@ -277,6 +277,7 @@ private:
     bool m_statsPending = false;  // the last paint's stroke counts are not read yet
     void renderImpl(const TuningParams& base, const RenderConfig& cfg, bool temporal);
     bool m_debugCells = false;
+    bool m_warnedChunks = false;   // the "too many cells" warning, once per run
     bool m_logRelax = false;
     bool m_logEtf = false;
     bool m_logFlow = false;

@@ -110,9 +110,30 @@ struct PoolCounters {
 
 // Packed polyline vertex, 8 bytes. Colour is per-stroke and lives in the
 // header, so it does not need to be repeated here.
-//   x = packHalf2x16(pos)
+//   x = packPos(pos)
 //   y = packHalf2x16(vec2(radius, cumulative arc length))
 #define PackedVertex uvec2
+
+// Vertex positions as 16-bit fixed point over [-0.25, 1.25] of the image, so
+// relaxation can nudge a stroke past the edge. That is 0.19 px resolution at
+// 8K and finer below. They used to be fp16, whose 11-bit significand rounds
+// to 1 px past x = 1024, 2 px past 2048 and 4 px past 4096: fine strokes on
+// any phone photo came out jagged, and two points rounding together made a
+// zero-length segment whose normalize() was NaN and dropped part of a stroke.
+uint packPos(vec2 p) {
+    return packUnorm2x16(clamp(p / IMG_SIZE * (1.0 / 1.5) + (0.25 / 1.5), 0.0, 1.0));
+}
+vec2 unpackPos(uint u) { return (unpackUnorm2x16(u) * 1.5 - 0.25) * IMG_SIZE; }
+
+// atan(0, 0) is undefined in GLSL and MSL. Flat regions and cancelled sums
+// hit it; 0 is what NVIDIA returns, so this keeps its output unchanged.
+float atanSafe(float y, float x) { return (abs(x) + abs(y) > 0.0) ? atan(y, x) : 0.0; }
+
+// normalize() of a zero vector is NaN, and NaN slips past `< eps` guards.
+vec2 safeNormalize(vec2 v) {
+    float d = dot(v, v);
+    return d > 1e-12 ? v * inversesqrt(d) : vec2(0.0);
+}
 
 // --- hashing -------------------------------------------------------------
 uint hashU(uint x) {
@@ -126,7 +147,9 @@ vec2  hash2(uint x)  { return vec2(hash01(x), hash01(x ^ 0x9e3779b9u)); }
 // Mirrors brush-texture.js `brushHash`: the tile variant must be picked from
 // the seed position, never from a frame-varying counter, or video flickers.
 uint brushHash(int x, int y, int layer) {
-    uint h = uint(x * 374761393 + y * 668265263 + layer * 2246822519);
+    // Unsigned arithmetic: the same bits as the wrapping int version, but
+    // defined behaviour once SPIRV-Cross turns it into C++-based MSL.
+    uint h = uint(x) * 374761393u + uint(y) * 668265263u + uint(layer) * 2246822519u;
     h = (h ^ (h >> 13)) * 1274126177u;
     return h ^ (h >> 16);
 }

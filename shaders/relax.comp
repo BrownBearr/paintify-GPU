@@ -208,7 +208,7 @@ void store(uint idx, in Stroke s, vec3 col, float opacity) {
     for (uint k = 0u; k < s.count; ++k) {
         if (k > 0u) arc += distance(s.p[k], s.p[k - 1u]);
         poolVerts[idx * MAX_VERTS + k] =
-            uvec2(packHalf2x16(s.p[k]), packHalf2x16(vec2(s.radius, arc)));
+            uvec2(packPos(s.p[k]), packHalf2x16(vec2(s.radius, arc)));
     }
     StrokeHeader h = poolHeaders[idx];
     h.vertexCount = s.count;
@@ -235,7 +235,7 @@ void main() {
     Stroke cur;
     cur.count = min(hdr.vertexCount, MAX_VERTS);
     for (uint k = 0u; k < cur.count; ++k)
-        cur.p[k] = unpackHalf2x16(poolVerts[idx * MAX_VERTS + k].x);
+        cur.p[k] = unpackPos(poolVerts[idx * MAX_VERTS + k].x);
     cur.radius = unpackHalf2x16(poolVerts[idx * MAX_VERTS].y).x;
 
     vec4 col4 = unpackUnorm4x8(hdr.color);

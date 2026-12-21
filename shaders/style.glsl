@@ -300,7 +300,7 @@ vec3 styleColor(vec3 c, uint h, bool jitter) {
         return vec3(g);
     }
 
-    int n = int(ST_PAL_COUNT);
+    int n = int(clamp(ST_PAL_COUNT, 0.0, 16.0));   // a loop bound from a file
     if (n > 0) {
         vec3 lab = rgb2lab(c);
         if (ST_OPTICAL > 0.5 && jitter) {

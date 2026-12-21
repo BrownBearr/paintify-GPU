@@ -1232,7 +1232,7 @@ int main(int argc, char** argv) {
         {"Video", "*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v;*.wmv"}};
     // What the writer can produce: H.264 in mp4/mov/mkv, VP9 in webm.
     static const std::vector<filedialog::Filter> kVideoSaveFilter = {
-        {"Video", "*.mp4;*.mov;*.mkv;*.webm"}};
+        {"Video", "*.mp4;*.mov;*.mkv;*.webm;*.gif"}};
     static const std::vector<filedialog::Filter> kParamFilter = {
         {"Paintify look", "*.sbr"}};
 

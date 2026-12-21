@@ -118,7 +118,7 @@ void main() {
         return;
     }
 
-    int r = int(ETF_RADIUS);
+    int r = clamp(int(ETF_RADIUS), 1, 16);   // (2r+1)^2 taps: unbounded r hangs the GPU
     float len = length(c.xy);
     // A pixel with no gradient at all has no tangent to rotate into, and
     // normalising it would invent a direction. Leave it exactly as it was;

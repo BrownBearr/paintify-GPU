@@ -20,8 +20,8 @@ float canvasWeave(vec2 p, float thread, float irr) {
     vec2 i = floor(f);
     vec2 fr = f - i;
     bool over = mod(i.x + i.y, 2.0) < 0.5;          // warp over / weft over
-    float cx = pow(sin(PI * fr.x), 0.7);            // warp cross-section
-    float cy = pow(sin(PI * fr.y), 0.7);            // weft cross-section
+    float cx = pow(max(sin(PI * fr.x), 0.0), 0.7);            // warp cross-section
+    float cy = pow(max(sin(PI * fr.y), 0.0), 0.7);            // weft cross-section
     // slubs: thickness varies along each individual thread
     float slubW = 0.8 + 0.2 * vnoise(vec2(i.x * 13.7, p.y / (thread * 6.0)), 107u);
     float slubF = 0.8 + 0.2 * vnoise(vec2(p.x / (thread * 6.0), i.y * 11.3 + 50.0), 109u);

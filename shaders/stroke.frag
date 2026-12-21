@@ -191,7 +191,7 @@ void brushkitBrushModel() {
     float dep = 0.0;
     if (impasto > 0.0) {
         float ridge = (1.0 - ST_RIDGE) * (0.55 + 0.45 * clamp(dens, 0.0, 1.2))
-                    + ST_RIDGE * exp(-pow((av - 0.8) / 0.22, 2.0));
+                    + ST_RIDGE * exp(-((av - 0.8) / 0.22) * ((av - 0.8) / 0.22));
         ridge += ST_GROOVE * 0.5 * groove;
         float blob = 1.0 + ST_START_BLOB * exp(-u * L / (W * 0.8));
         dep = impasto * max(ridge, 0.0) * blob * (0.35 + 0.65 * loadU) * smoothstep(0.0, 1.0, shape);
