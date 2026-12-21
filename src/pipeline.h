@@ -242,6 +242,8 @@ private:
     bool m_flowValid = false;
     GLuint m_canvasTex = 0, m_heightTex = 0, m_canvasFbo = 0, m_srcFbo = 0;
     GLuint m_prevSrcTex = 0, m_prevCanvasTex = 0, m_underTex = 0;
+    GLuint m_prevHeightTex = 0, m_carryHeightTex = 0;
+    bool m_carryValid = false;   // this frame wrote m_carryHeightTex
     bool m_underValid = false;
     GLuint m_brushTex = 0;
 

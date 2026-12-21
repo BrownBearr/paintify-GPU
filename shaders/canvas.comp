@@ -21,11 +21,15 @@ layout(binding = 2) uniform sampler2D uPrevSrc;   // pass 2: previous source
 // reusing numbers that mean something else in every other stage.
 layout(binding = 5) uniform sampler2D uFlow;       // backward flow, quarter res
 layout(binding = 6) uniform sampler2D uPrevCanvas; // pass 3: last frame's paint
+layout(binding = 9) uniform sampler2D uPrevHeight; // pass 2: last frame's relief
+                                                    // pass 5: the carried relief
 layout(rgba16f, binding = 0) uniform writeonly image2D uCanvas;
 layout(r16f, binding = 1) uniform writeonly image2D uDiff;
+layout(r16f, binding = 2) uniform image2D uHeight;  // pass 2: carry out, pass 5: merged
 
 uniform int  uPass;   // 0 = copy blurred source, 1 = flat fill, 2 = source diff,
-                      // 3 = advect the previous canvas along the flow
+                      // 3 = advect the previous canvas along the flow,
+                      // 5 = merge the carried relief into this frame's
 uniform int  uUseFlow;  // pass 2: compare against the motion-compensated frame
 uniform float uFreshPaint; // pass 2: 0..1, wipe and repaint moving paint
 uniform vec3 uFill;
@@ -96,6 +100,22 @@ void main() {
     ivec2 size = ivec2(IMG_SIZE);
     if (px.x >= size.x || px.y >= size.y) return;
 
+    if (uPass == 5) {
+        // Relief of paint carried from earlier frames, under this frame's new
+        // strokes. A new stroke replaces the relief it lands on, as fresh paint
+        // laid over dry paint would; carried relief survives only where nothing
+        // was painted. The replacement fades in over the stroke's soft edge
+        // (full once the new relief is a quarter of the old), so edges do not
+        // get a hard step. Neither a sum nor a max works: a sum stacks another
+        // stroke's height on every frame a neighbour repaints, and a max
+        // ratchets every pixel up to the tallest relief it ever had.
+        // The result never exceeds max(new, carried), so it cannot grow.
+        float n = imageLoad(uHeight, px).r;
+        float c = texelFetch(uPrevHeight, px, 0).r;
+        float w = clamp(n / max(0.25 * c, 1e-4), 0.0, 1.0);
+        imageStore(uHeight, px, vec4(n + c * (1.0 - w), 0.0, 0.0, 0.0));
+        return;
+    }
     if (uPass == 0) {
         imageStore(uCanvas, px, vec4(clamp(texelFetch(uIn, px, 0).rgb, 0.0, 1.0), 1.0));
     } else if (uPass == 4) {
@@ -164,6 +184,21 @@ void main() {
         // exactly why a pan rebuilt the whole painting every frame.
         vec3 prev = (uUseFlow != 0) ? texture(uPrevSrc, prevUV(px)).rgb
                                     : texelFetch(uPrevSrc, px, 0).rgb;
+        // The relief under the carried paint, moved the same way as pass 3
+        // moved the paint. Bilinear is enough here: any pixel a new stroke
+        // covers takes that stroke's relief in pass 5, so the softening only
+        // builds up where nothing is repainted for many frames.
+        float carried;
+        bool exposed = false;
+        if (uUseFlow != 0) {
+            vec2 uvp = prevUV(px);
+            exposed = any(lessThan(uvp, vec2(0.0))) || any(greaterThan(uvp, vec2(1.0)));
+            vec2 dpx = (uvp - (vec2(px) + 0.5) / IMG_SIZE) * IMG_SIZE;
+            carried = dot(dpx, dpx) < 1e-4 ? texelFetch(uPrevHeight, px, 0).r
+                                           : texture(uPrevHeight, uvp).r;
+        } else {
+            carried = texelFetch(uPrevHeight, px, 0).r;
+        }
         vec3 d = abs(texelFetch(uSrc, px, 0).rgb - prev);
         float diff = dot(d, vec3(1.0)) / 3.0 * 255.0;
         // brushkit: newly exposed content always counts as changed.
@@ -188,6 +223,11 @@ void main() {
                 imageStore(uCanvas, px, vec4(freshLayIn(px), 1.0));
             }
         }
+        // Paint that is about to be repainted, or has just come into view,
+        // takes its relief from the new strokes alone; otherwise the relief of
+        // what used to be there would stay embossed under the new picture.
+        if (exposed || diff > FRAME_DIFF) carried = 0.0;
+        imageStore(uHeight, px, vec4(max(carried, 0.0), 0.0, 0.0, 0.0));
         imageStore(uDiff, px, vec4(diff, 0.0, 0.0, 0.0));
     }
 }

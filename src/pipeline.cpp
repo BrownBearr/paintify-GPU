@@ -37,6 +37,7 @@ enum : GLuint {
     UNIT_F = 6,        // previous canvas, for flow advection
     UNIT_TOOTH = 7,    // brushkit: support tooth
     UNIT_SNAP = 8,     // brushkit: canvas snapshot for pickup / smear
+    UNIT_G = 9,        // previous frame's relief, carried with the paint
 };
 
 // Uniform-buffer binding of the brushkit style block (Params is 0).
@@ -110,8 +111,9 @@ void Pipeline::shutdown() {
                      m_diffTex, m_canvasTex, m_heightTex, m_prevSrcTex,
                      m_prevCanvasTex, m_underTex, m_brushTex, m_etfTex,
                      m_lumaPrevTex, m_lumaCurTex, m_flowTex, m_flowTmpTex,
-                     m_toothTex, m_finalTex, m_postTmpTex, m_snapTex, m_flatTex};
-    glDeleteTextures(23, texs);
+                     m_toothTex, m_finalTex, m_postTmpTex, m_snapTex, m_flatTex,
+                     m_prevHeightTex, m_carryHeightTex};
+    glDeleteTextures(GLsizei(sizeof(texs) / sizeof(texs[0])), texs);
     if (m_canvasFbo) glDeleteFramebuffers(1, &m_canvasFbo);
     if (m_srcFbo) glDeleteFramebuffers(1, &m_srcFbo);
     if (m_finalFbo) glDeleteFramebuffers(1, &m_finalFbo);
@@ -174,8 +176,9 @@ void Pipeline::resize(int w, int h) {
                          m_errTex, m_diffTex, m_canvasTex, m_heightTex,
                          m_prevSrcTex, m_prevCanvasTex, m_underTex, m_etfTex,
                          m_lumaPrevTex, m_lumaCurTex, m_flowTex, m_flowTmpTex,
-                         m_toothTex, m_finalTex, m_postTmpTex, m_snapTex, m_flatTex};
-        glDeleteTextures(22, texs);
+                         m_toothTex, m_finalTex, m_postTmpTex, m_snapTex, m_flatTex,
+                         m_prevHeightTex, m_carryHeightTex};
+        glDeleteTextures(GLsizei(sizeof(texs) / sizeof(texs[0])), texs);
     }
     if (m_canvasFbo) glDeleteFramebuffers(1, &m_canvasFbo);
     if (m_srcFbo) glDeleteFramebuffers(1, &m_srcFbo);
@@ -212,6 +215,10 @@ void Pipeline::resize(int w, int h) {
     m_heightTex     = glu::createTexture2D(w, h, GL_R16F);
     m_prevSrcTex    = glu::createTexture2D(w, h, GL_RGBA8);
     m_prevCanvasTex = glu::createTexture2D(w, h, GL_RGBA16F);
+    // Relief travels with the paint between temporal frames: last frame's
+    // final height, and this frame's carried (warped, partly wiped) copy.
+    m_prevHeightTex  = glu::createTexture2D(w, h, GL_R16F);
+    m_carryHeightTex = glu::createTexture2D(w, h, GL_R16F);
     m_underTex      = glu::createTexture2D(w, h, GL_RGBA16F);
     // brushkit style stages. The output image is separate from the canvas so
     // that relighting and aging never feed back into the temporal state.
@@ -809,7 +816,13 @@ void Pipeline::layUnderpaint(TuningParams& p, const RenderConfig& cfg,
         glBindTextureUnit(UNIT_B, m_srcTex);
         glBindTextureUnit(UNIT_C, m_prevSrcTex);
         glBindImageTexture(1, m_diffTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R16F);
+        // The relief under the carried paint, warped the same way and wiped
+        // where this frame repaints; merged with the new strokes' relief
+        // after the raster (canvas.comp pass 5).
+        glBindImageTexture(2, m_carryHeightTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R16F);
+        glBindTextureUnit(UNIT_G, m_prevHeightTex);
         glDispatchCompute(gxi, gyi, 1);
+        m_carryValid = true;
 
         if (m_logFlow) {
             // What the cells are actually gated on. seeds.comp skips a cell
@@ -1120,6 +1133,7 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
 
     const uint32_t gxi = divUp(uint32_t(m_w), 16), gyi = divUp(uint32_t(m_h), 16);
     const bool useTemporal = temporal && m_havePrev && p.frameDiffThreshold > 0.f;
+    m_carryValid = false;
 
     // Last frame's exact stroke counts, collected before this frame's chunks
     // start overwriting the stats buffer.
@@ -1447,6 +1461,22 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
     // --- relaxation -------------------------------------------------------
     if (wantRelax) relax(p, cfg, radii);
 
+    // --- carried relief ---------------------------------------------------
+    // A temporal frame keeps last frame's paint, so it keeps that paint's
+    // relief too, except where this frame's strokes cover it (canvas.comp
+    // pass 5). Without this the relief was wiped every frame, so it popped
+    // after frame 0 on still footage and blinked on moving footage.
+    if (m_carryValid) {
+        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        m_canvasProg.use();
+        glUniform1i(m_canvasProg.uniform("uPass"), 5);
+        glBindTextureUnit(UNIT_G, m_carryHeightTex);
+        glBindImageTexture(2, m_heightTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R16F);
+        glDispatchCompute(gxi, gyi, 1);
+        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    }
+
     // --- impasto lighting -------------------------------------------------
     // A style with its own finish relights the height field there instead,
     // into the output image, and leaves the canvas unlit.
@@ -1472,9 +1502,11 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
     glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT |
                     GL_TEXTURE_FETCH_BARRIER_BIT);
 
-    // Keep this frame's canvas for the next temporal frame.
+    // Keep this frame's canvas and relief for the next temporal frame.
     glCopyImageSubData(m_canvasTex, GL_TEXTURE_2D, 0, 0, 0, 0,
                        m_prevCanvasTex, GL_TEXTURE_2D, 0, 0, 0, 0, m_w, m_h, 1);
+    glCopyImageSubData(m_heightTex, GL_TEXTURE_2D, 0, 0, 0, 0,
+                       m_prevHeightTex, GL_TEXTURE_2D, 0, 0, 0, 0, m_w, m_h, 1);
     m_havePrev = true;
     glQueryCounter(m_tsQ[1], GL_TIMESTAMP);
 }
