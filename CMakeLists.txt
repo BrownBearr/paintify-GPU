@@ -37,6 +37,7 @@ set(PAINTIFY_SOURCES
     src/jobs.cpp
     src/filedialog.cpp
     src/paramfile.cpp
+    src/safe_ranges.cpp
     src/styles.cpp
     src/ui_theme.cpp
     src/ui_widgets.cpp

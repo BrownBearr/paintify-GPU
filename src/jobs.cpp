@@ -8,7 +8,9 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <set>
 
@@ -29,28 +31,77 @@ bool report(const ProgressFn& fn, const Progress& p) {
     return fn ? fn(p) : true;
 }
 
+// A file that could not be used still counts as handled, so the progress
+// reaches its total instead of stopping at 10/13.
+bool reportSkip(const ProgressFn& fn, const Result& r, size_t total, double totalMs,
+                const std::string& item) {
+    Progress p;
+    p.done = r.done + r.skipped;
+    p.total = int64_t(total);
+    p.msPerFrame = r.done ? totalMs / double(r.done) : 0.0;
+    p.item = item;
+    p.skipped = true;
+    return report(fn, p);
+}
+
 // True when `out` names the same file as `in` (both must exist to compare).
 bool sameFile(const std::string& in, const std::string& out) {
     std::error_code ec;
     return std::filesystem::exists(out, ec) && std::filesystem::equivalent(in, out, ec) && !ec;
 }
 
+// stb_image_write's own file writers ignore what fwrite and fclose return,
+// so a full disk produced a truncated image and a "wrote" message. Writing
+// through a callback into our own FILE lets every step be checked.
+struct FileSink {
+    FILE* f = nullptr;
+    bool ok = true;
+    int err = 0;
+};
+
+void sinkWrite(void* ctx, void* data, int size) {
+    FileSink* s = static_cast<FileSink*>(ctx);
+    if (!s->ok || size <= 0) return;
+    if (std::fwrite(data, 1, size_t(size), s->f) != size_t(size)) {
+        s->ok = false;
+        s->err = errno;
+    }
+}
+
 } // namespace
 
 bool writeImage(const std::string& path, const std::vector<unsigned char>& px,
                 int w, int h, const std::string& format) {
-    int ok = 0;
     if (px.size() < size_t(w) * size_t(h) * 4) return false;
+    FileSink s;
+    s.f = imageio::openFile(path, "wb");
+    if (!s.f) {
+        fprintf(stderr, "failed to write %s (%s)\n", path.c_str(), std::strerror(errno));
+        return false;
+    }
+    int ok = 0;
     if (format == "jpg" || format == "jpeg")
-        ok = stbi_write_jpg(path.c_str(), w, h, 4, px.data(), 92);
+        ok = stbi_write_jpg_to_func(sinkWrite, &s, w, h, 4, px.data(), 92);
     else if (format == "bmp")
-        ok = stbi_write_bmp(path.c_str(), w, h, 4, px.data());
+        ok = stbi_write_bmp_to_func(sinkWrite, &s, w, h, 4, px.data());
     else if (format == "tga")
-        ok = stbi_write_tga(path.c_str(), w, h, 4, px.data());
+        ok = stbi_write_tga_to_func(sinkWrite, &s, w, h, 4, px.data());
     else
-        ok = stbi_write_png(path.c_str(), w, h, 4, px.data(), w * 4);
-    if (!ok) fprintf(stderr, "failed to write %s\n", path.c_str());
-    return ok != 0;
+        ok = stbi_write_png_to_func(sinkWrite, &s, w, h, 4, px.data(), w * 4);
+    // Buffered data only meets the disk here, so this is where "disk full"
+    // usually shows up.
+    if (std::fflush(s.f) != 0 && s.ok) { s.ok = false; s.err = errno; }
+    if (std::fclose(s.f) != 0 && s.ok) { s.ok = false; s.err = errno; }
+    if (!ok || !s.ok) {
+        // Leave no truncated image behind that looks like a finished one.
+        // Regular files only: the path may be a device or a pipe.
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(path, ec)) std::filesystem::remove(path, ec);
+        fprintf(stderr, "failed to write %s%s%s%s\n", path.c_str(),
+                s.err ? " (" : "", s.err ? std::strerror(s.err) : "", s.err ? ")" : "");
+        return false;
+    }
+    return true;
 }
 
 Result runVideo(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
@@ -172,6 +223,7 @@ Result runBatch(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
         if (!imageio::load(f, &img, &why)) {
             fprintf(stderr, "  skip %s\n", why.c_str());
             ++r.skipped;
+            if (!reportSkip(onProgress, r, files.size(), totalMs, f)) { r.cancelled = true; break; }
             continue;
         }
         const std::string adj = imageio::describeAdjustments(img);
@@ -189,6 +241,7 @@ Result runBatch(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
         if (sameFile(f, out.string())) {
             fprintf(stderr, "  skip %s (the output would overwrite it; set a suffix)\n", f.c_str());
             ++r.skipped;
+            if (!reportSkip(onProgress, r, files.size(), totalMs, f)) { r.cancelled = true; break; }
             continue;
         }
 
@@ -206,7 +259,7 @@ Result runBatch(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
         ++r.done;
 
         Progress p;
-        p.done = r.done;
+        p.done = r.done + r.skipped;   // files handled, so it ends at total
         p.total = int64_t(files.size());
         p.msPerFrame = totalMs / double(r.done);
         p.drawn = pipe.lastDrawnCount();
@@ -250,6 +303,7 @@ Result runFrames(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
         if (!imageio::load(frames[i], &img, &why)) {
             fprintf(stderr, "  skip %s\n", why.c_str());
             ++r.skipped;
+            if (!reportSkip(onProgress, r, frames.size(), totalMs, frames[i])) { r.cancelled = true; break; }
             continue;
         }
         pipe.setSource(img.rgba.data(), img.w, img.h);
@@ -270,7 +324,7 @@ Result runFrames(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
         ++r.done;
 
         Progress p;
-        p.done = r.done;
+        p.done = r.done + r.skipped;   // files handled, so it ends at total
         p.total = int64_t(frames.size());
         p.msPerFrame = totalMs / double(r.done);
         p.drawn = pipe.lastDrawnCount();

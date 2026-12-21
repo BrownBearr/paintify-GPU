@@ -29,6 +29,7 @@
 #include "ui_widgets.h"
 #include "app_resources.h"
 #include "image_io.h"
+#include "safe_ranges.h"
 
 #include <cctype>
 #include <cmath>
@@ -243,7 +244,13 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--flow-log")        o.flowLog = true;
         else if (a == "--jitter-per-frame") o.jitterPerFrame = true;
         else if (a == "--style")           o.style = next(i);
-        else if (a == "--style-scale")     o.styleScale = std::strtof(next(i), nullptr);
+        else if (a == "--style-scale") {
+            o.styleScale = std::strtof(next(i), nullptr);
+            if (!(o.styleScale >= 0.1f && o.styleScale <= 4.f)) {
+                fprintf(stderr, "--style-scale must be between 0.1 and 4\n");
+                std::exit(2);
+            }
+        }
         else if (a == "--list-styles")     o.listStyles = true;
         else if (a == "--play")            o.play = true;
         else if (a == "--frames")        { o.framesDir = next(i); o.headless = true; }
@@ -887,6 +894,11 @@ int main(int argc, char** argv) {
             styles::applyBrushTexture(0, styleP);
         }
         applyOverrides(opt, tp, rc, &radiiText);
+        // The pipeline clamps again on every frame; this is where the user
+        // hears about it.
+        if (const int n = safe::sanitize(tp) + safe::sanitize(rc))
+            fprintf(stderr, "%d setting%s out of range, set to the nearest allowed value\n",
+                    n, n == 1 ? "" : "s");
         pipe.setStyle(styleP);
     };
     // Radius sets remain independent from the historical brush texture.
@@ -984,6 +996,7 @@ int main(int argc, char** argv) {
 
         const jobs::Result res = jobs::runBatch(
             pipe, params, cfg, spec, [&](const jobs::Progress& p) {
+                if (p.skipped) return true;   // its "skip" line is already out
                 printf("  %lld/%lld  %dx%d  %.1f ms  drawn %u  -> %s\n",
                        (long long)p.done, (long long)p.total, p.width, p.height,
                        p.msPerFrame, p.drawn, p.item.c_str());
@@ -1016,14 +1029,15 @@ int main(int argc, char** argv) {
             params.frameDiffThreshold = 12.f;
         const jobs::Result res = jobs::runFrames(
             pipe, params, cfg, spec, [&](const jobs::Progress& p) {
+                if (p.skipped) return true;   // its "skip" line is already out
                 printf("  %lld/%lld  drawn %u  gpu %.2f ms\n",
                        (long long)p.done, (long long)p.total, p.drawn, p.msPerFrame);
                 return true;
             });
 
         if (!res.ok) fprintf(stderr, "%s\n", res.error.c_str());
-        else printf("mean GPU cost %.2f ms/frame over %lld frames\n",
-                    res.gpuMsMean, (long long)res.done);
+        else printf("mean GPU cost %.2f ms/frame over %lld frames, %lld skipped\n",
+                    res.gpuMsMean, (long long)res.done, (long long)res.skipped);
         pipe.shutdown();
         glfwDestroyWindow(win);
         glfwTerminate();
@@ -1327,6 +1341,9 @@ int main(int argc, char** argv) {
         bool withStyle = false;
         TuningParams loadedParams = params;
         RenderConfig loadedCfg = cfg;
+        // Per-layer overrides belong to a look, so they come from the file or
+        // not at all; a file without `layer` lines kept the previous look's.
+        loadedCfg.layerSpecs.clear();
         StyleParams loaded = styleP;
         if (!paramfile::load(p, &loadedParams, &loadedCfg, &perr, &loaded, &key, &withStyle)) {
             gui.status = perr;
@@ -1337,7 +1354,6 @@ int main(int argc, char** argv) {
         params = loadedParams;
         cfg = loadedCfg;
         styleP = withStyle ? loaded : StyleParams{};
-        if (!withStyle) cfg.layerSpecs.clear();
         guiStyle = withStyle ? std::max(0, styles::indexOf(key)) : 0;
         customLookActive = withStyle;
         pipe.setStyle(styleP);

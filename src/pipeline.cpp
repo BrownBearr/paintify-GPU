@@ -1,5 +1,6 @@
 #include "pipeline.h"
 #include "brush_atlas.h"
+#include "safe_ranges.h"
 
 #include <algorithm>
 #include <cmath>
@@ -273,6 +274,11 @@ bool Pipeline::setSource(const unsigned char* rgba, int w, int h) {
 }
 
 // ── brushkit style stages ───────────────────────────────────────────────────
+
+void Pipeline::setStyle(const StyleParams& s) {
+    m_style = s;
+    safe::sanitize(m_style);
+}
 
 void Pipeline::uploadStyle(float time) {
     m_style.time = time;
@@ -1106,7 +1112,14 @@ bool Pipeline::renderIfChanged(const TuningParams& base, const RenderConfig& cfg
     return true;
 }
 
-void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, bool temporal) {
+void Pipeline::renderImpl(const TuningParams& baseIn, const RenderConfig& cfgIn, bool temporal) {
+    // The last guard before the GPU: whatever path the values took, none of
+    // them can be NaN or large enough to stall a frame (safe_ranges.h).
+    TuningParams base = baseIn;
+    RenderConfig cfg = cfgIn;
+    safe::sanitize(base);
+    safe::sanitize(cfg);
+
     if (!m_w || !m_h) return;
     ++m_renderCount;
     m_statsPending = true;

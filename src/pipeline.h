@@ -54,7 +54,8 @@ public:
 
     // The brushkit style. Persists across renders; `enabled == 0` (the
     // default) is the classic rendering pipeline.
-    void setStyle(const StyleParams& s) { m_style = s; }
+    // Values are held to safe_ranges.h on the way in.
+    void setStyle(const StyleParams& s);
 
     // (Re)generates the brush tiles for a set of radii. Called whenever the
     // radii or bristle density change; costs well under a millisecond.
@@ -275,7 +276,7 @@ private:
     uint64_t m_lastKey = 0;
     bool m_keyValid = false;      // m_lastKey describes what the canvas holds
     bool m_statsPending = false;  // the last paint's stroke counts are not read yet
-    void renderImpl(const TuningParams& base, const RenderConfig& cfg, bool temporal);
+    void renderImpl(const TuningParams& baseIn, const RenderConfig& cfgIn, bool temporal);
     bool m_debugCells = false;
     bool m_warnedChunks = false;   // the "too many cells" warning, once per run
     bool m_logRelax = false;

@@ -1,4 +1,5 @@
 #include "paramfile.h"
+#include "safe_ranges.h"
 
 #include <algorithm>
 #include <cmath>
@@ -123,7 +124,7 @@ std::vector<float> parseRadii(const std::string& s) {
         char* end = nullptr;
         const float v = std::strtof(p, &end);
         if (end == p) { ++p; continue; }
-        if (v >= 1.f) out.push_back(v);
+        if (v >= 1.f && std::isfinite(v)) out.push_back(std::min(v, safe::kMaxRadius));
         p = end;
         while (*p == ',' || *p == ' ' || *p == ';') ++p;
     }
@@ -337,19 +338,24 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
         if (!matched) ++unknown;
     }
 
-    if (p) {
-        // Loop bounds in the shaders; see the integer clamps above.
-        p->etfRadius = std::clamp(std::isfinite(p->etfRadius) ? p->etfRadius : 5.f, 1.f, 12.f);
-    }
+    // A hand-edited or damaged file can hold NaN or a value that would hang
+    // the GPU; bring every value into range and say so.
+    int fixed = 0;
+    if (p) fixed += safe::sanitize(*p);
+    if (cfg) fixed += safe::sanitize(*cfg);
+    if (st) fixed += safe::sanitize(*st);
 
     // Not fatal: a file from a newer build loads whatever this one knows.
-    if ((unknown || styleResized) && err) {
+    if ((unknown || styleResized || fixed) && err) {
         char buf[160];
         if (unknown)
             snprintf(buf, sizeof(buf), "%d setting%s from a newer version ignored",
                      unknown, unknown == 1 ? "" : "s");
-        else
+        else if (styleResized)
             snprintf(buf, sizeof(buf), "brush style saved by another version; check the look");
+        else
+            snprintf(buf, sizeof(buf), "%d value%s out of range, set to the nearest allowed",
+                     fixed, fixed == 1 ? " was" : "s were");
         *err = buf;
     }
     return true;
