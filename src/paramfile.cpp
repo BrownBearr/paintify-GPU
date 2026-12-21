@@ -1,6 +1,7 @@
 #include "paramfile.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -109,7 +110,7 @@ bool save(const std::string& path, const TuningParams& p, const RenderConfig& cf
         f << fl.key << ' ' << (p.*fl.member) << '\n';
 
     if (st && st->enabled > 0.5f) {
-        f << "\n# brushkit style\n";
+        f << "\n# brush style\n";
         if (!styleKey.empty()) f << "style " << styleKey << "\n";
         for (size_t i = 0; i < cfg.layerSpecs.size(); ++i) {
             const LayerSpec& l = cfg.layerSpecs[i];
@@ -124,7 +125,9 @@ bool save(const std::string& path, const TuningParams& p, const RenderConfig& cf
         f << '\n';
     }
 
-    if (!f) {
+    // close() flushes: a full disk shows up here, not at the first write.
+    f.close();
+    if (f.fail()) {
         if (err) *err = "write failed on " + path;
         return false;
     }
@@ -142,6 +145,7 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
     bool clearedLayers = false;
 
     int unknown = 0;
+    bool styleResized = false;
     std::string line;
     while (std::getline(f, line)) {
         const size_t hash = line.find('#');
@@ -163,11 +167,16 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
             std::vector<float> vals;
             std::string tok;
             while (ls >> tok) vals.push_back(std::strtof(tok.c_str(), nullptr));
-            if (st && vals.size() == sizeof(StyleParams) / sizeof(float)) {
-                std::memcpy(st, vals.data(), sizeof(StyleParams));
+            // A build with a different style layout wrote a different count.
+            // Fields are added at the end of StyleParams, so the common prefix
+            // still means the same thing; the rest keep the caller's values.
+            // Dropping the whole look instead made every saved look stop
+            // loading the day the block grew.
+            const size_t n = std::min(vals.size(), sizeof(StyleParams) / sizeof(float));
+            if (st && n > 0) {
+                std::memcpy(static_cast<void*>(st), vals.data(), n * sizeof(float));
                 if (haveStyle) *haveStyle = true;
-            } else if (st) {
-                ++unknown;   // written by a build with a different style layout
+                styleResized = vals.size() != sizeof(StyleParams) / sizeof(float);
             }
             continue;
         }
@@ -210,23 +219,26 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
             continue;
         }
         if (key == "passes") {
-            if (cfg) cfg->passesPerLayer = std::max(1, atoi(value.c_str()));
+            if (cfg) cfg->passesPerLayer = std::clamp(atoi(value.c_str()), 1, 32);
             continue;
         }
+        // Integer settings are clamped to the ranges the panel offers: a
+        // hand-edited or foreign file asking for 500 ETF passes would stall
+        // every repaint for seconds and can trip a GPU driver reset.
         if (key == "relax-iterations") {
-            if (cfg) cfg->relaxIterations = std::max(0, atoi(value.c_str()));
+            if (cfg) cfg->relaxIterations = std::clamp(atoi(value.c_str()), 0, 16);
             continue;
         }
         if (key == "relax-subpasses") {
-            if (cfg) cfg->relaxSubPasses = std::max(1, atoi(value.c_str()));
+            if (cfg) cfg->relaxSubPasses = std::clamp(atoi(value.c_str()), 1, 16);
             continue;
         }
         if (key == "etf-iterations") {
-            if (cfg) cfg->etfIterations = std::max(0, atoi(value.c_str()));
+            if (cfg) cfg->etfIterations = std::clamp(atoi(value.c_str()), 0, 8);
             continue;
         }
         if (key == "flow-levels") {
-            if (cfg) cfg->flowLevels = std::max(0, atoi(value.c_str()));
+            if (cfg) cfg->flowLevels = std::clamp(atoi(value.c_str()), 0, 6);
             continue;
         }
         if (key == "fresh-paint") {
@@ -234,7 +246,7 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
             continue;
         }
         if (key == "flow-iterations") {
-            if (cfg) cfg->flowIterations = std::max(1, atoi(value.c_str()));
+            if (cfg) cfg->flowIterations = std::clamp(atoi(value.c_str()), 1, 6);
             continue;
         }
 
@@ -249,13 +261,22 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
         if (!matched) ++unknown;
     }
 
-    if (unknown && err) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "%d parameter %s not recognised",
-                 unknown, unknown == 1 ? "key was" : "keys were");
+    if (p) {
+        // Loop bounds in the shaders; see the integer clamps above.
+        p->etfRadius = std::clamp(std::isfinite(p->etfRadius) ? p->etfRadius : 5.f, 1.f, 12.f);
+    }
+
+    // Not fatal: a file from a newer build loads whatever this one knows.
+    if ((unknown || styleResized) && err) {
+        char buf[160];
+        if (unknown)
+            snprintf(buf, sizeof(buf), "%d setting%s from a newer version ignored",
+                     unknown, unknown == 1 ? "" : "s");
+        else
+            snprintf(buf, sizeof(buf), "brush style saved by another version; check the look");
         *err = buf;
     }
-    return unknown == 0;
+    return true;
 }
 
 } // namespace paramfile

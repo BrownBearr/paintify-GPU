@@ -1,7 +1,7 @@
 #include "jobs.h"
+#include "image_io.h"
 #include "media.h"
 
-#include <stb_image.h>
 #include <stb_image_write.h>
 
 #include <GLFW/glfw3.h>
@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <set>
 
 namespace jobs {
 namespace {
@@ -27,11 +28,18 @@ bool report(const ProgressFn& fn, const Progress& p) {
     return fn ? fn(p) : true;
 }
 
+// True when `out` names the same file as `in` (both must exist to compare).
+bool sameFile(const std::string& in, const std::string& out) {
+    std::error_code ec;
+    return std::filesystem::exists(out, ec) && std::filesystem::equivalent(in, out, ec) && !ec;
+}
+
 } // namespace
 
 bool writeImage(const std::string& path, const std::vector<unsigned char>& px,
                 int w, int h, const std::string& format) {
     int ok = 0;
+    if (px.size() < size_t(w) * size_t(h) * 4) return false;
     if (format == "jpg" || format == "jpeg")
         ok = stbi_write_jpg(path.c_str(), w, h, 4, px.data(), 92);
     else if (format == "bmp")
@@ -58,15 +66,31 @@ Result runVideo(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
     media::VideoInfo info;
     if (!media::probe(spec.input, &info, &r.error)) return r;
 
+    // ffmpeg -y would truncate the source while the reader still decodes it.
+    if (sameFile(spec.input, spec.output)) {
+        r.error = "the output would overwrite the source video; choose another file";
+        return r;
+    }
+
+    // Frames are resampled to the output rate on the way in, so --fps is a
+    // real rate conversion and a variable-rate clip stays in sync with its
+    // audio (the writer stamps frame n at n / fps).
+    const double fps = (spec.fps > 0.0) ? spec.fps : info.fps;
+    const int64_t expected = info.duration > 0.0 ? int64_t(info.duration * fps + 0.5)
+                                                 : info.frames;
+
     media::Reader reader;
-    if (!reader.open(spec.input, info.width, info.height, &r.error)) return r;
+    if (!reader.open(spec.input, info.width, info.height, fps, 0.0, &r.error)) return r;
 
     media::EncodeOptions enc;
-    enc.fps = (spec.fps > 0.0) ? spec.fps : info.fps;
+    enc.fps = fps;
     enc.crf = spec.crf;
     enc.codec = spec.codec;
     enc.preset = spec.preset;
-    if (spec.keepAudio && info.hasAudio) enc.audioFrom = spec.input;
+    if (spec.keepAudio && info.hasAudio) {
+        enc.audioFrom = spec.input;
+        enc.audioCodec = info.audioCodec;
+    }
 
     media::Writer writer;
     if (!writer.open(spec.output, info.width, info.height, enc, &r.error)) return r;
@@ -92,7 +116,9 @@ Result runVideo(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
 
         Progress p;
         p.done = r.done;
-        p.total = info.frames;
+        // The count is an estimate (duration x rate). Past it, report an
+        // unknown total rather than 105% and a negative time left.
+        p.total = expected >= r.done ? expected : 0;
         p.msPerFrame = totalMs / double(r.done);
         p.drawn = pipe.lastDrawnCount();
         p.width = info.width;
@@ -107,9 +133,13 @@ Result runVideo(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
 
     r.wallSeconds = glfwGetTime() - t0;
     r.gpuMsMean = r.done ? totalMs / double(r.done) : 0.0;
-    r.ok = encoded && r.error.empty();
-    if (!encoded && r.error.empty())
+    if (r.done == 0 && r.error.empty() && !r.cancelled)
+        r.error = "ffmpeg could not decode any frames from " + spec.input;
+    if (!encoded && !writer.lastError().empty())
+        r.error = "ffmpeg: " + writer.lastError();
+    else if (!encoded && r.error.empty())
         r.error = "ffmpeg reported a problem writing " + spec.output;
+    r.ok = encoded && r.error.empty();
     return r;
 }
 
@@ -132,23 +162,37 @@ Result runBatch(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
     if (ec) { r.error = "cannot create output folder " + spec.outDir + ": " + ec.message(); return r; }
 
     double totalMs = 0.0;
+    std::set<std::string> used;   // output names already written by this batch
     for (const std::string& f : files) {
-        int w = 0, h = 0, comp = 0;
-        unsigned char* px = stbi_load(f.c_str(), &w, &h, &comp, 4);
-        if (!px) {
-            fprintf(stderr, "  skip %s (%s)\n", f.c_str(), stbi_failure_reason());
+        imageio::Image img;
+        std::string why;
+        if (!imageio::load(f, &img, &why)) {
+            fprintf(stderr, "  skip %s\n", why.c_str());
             ++r.skipped;
             continue;
         }
-        pipe.setSource(px, w, h);
-        stbi_image_free(px);
+        const std::string adj = imageio::describeAdjustments(img);
+        if (!adj.empty()) fprintf(stderr, "  %s: %s\n", f.c_str(), adj.c_str());
+        pipe.setSource(img.rgba.data(), img.w, img.h);
+
+        // Two inputs with one stem (IMG_1.jpg and IMG_1.png, or the same name
+        // in two dropped folders) would write one file twice and lose a
+        // painting. The second gets a number.
+        const std::string stem = fs::path(f).stem().string() + spec.suffix;
+        fs::path out = fs::path(spec.outDir) / (stem + "." + spec.format);
+        for (int n = 2; used.count(out.string()); ++n)
+            out = fs::path(spec.outDir) / (stem + "_" + std::to_string(n) + "." + spec.format);
+        used.insert(out.string());
+        if (sameFile(f, out.string())) {
+            fprintf(stderr, "  skip %s (the output would overwrite it; set a suffix)\n", f.c_str());
+            ++r.skipped;
+            continue;
+        }
 
         // Every image stands alone, so nothing carries over between them.
         pipe.resetTemporal();
         renderOne(pipe, params, cfg, /*temporal=*/false);
 
-        const fs::path out = fs::path(spec.outDir) /
-            (fs::path(f).stem().string() + spec.suffix + "." + spec.format);
         if (!writeImage(out.string(), pipe.readCanvas(), pipe.width(), pipe.height(),
                         spec.format)) {
             r.error = "could not write " + out.string();
@@ -163,8 +207,8 @@ Result runBatch(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
         p.total = int64_t(files.size());
         p.msPerFrame = totalMs / double(r.done);
         p.drawn = pipe.lastDrawnCount();
-        p.width = w;
-        p.height = h;
+        p.width = img.w;
+        p.height = img.h;
         p.item = out.filename().string();
         if (!report(onProgress, p)) { r.cancelled = true; break; }
     }
@@ -197,18 +241,24 @@ Result runFrames(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
     double totalMs = 0.0;
 
     for (size_t i = 0; i < frames.size(); ++i) {
-        int w = 0, h = 0, comp = 0;
-        unsigned char* px = stbi_load(frames[i].c_str(), &w, &h, &comp, 4);
-        if (!px) { ++r.skipped; continue; }
-        pipe.setSource(px, w, h);
-        stbi_image_free(px);
+        imageio::Image img;
+        std::string why;
+        if (!imageio::load(frames[i], &img, &why)) {
+            fprintf(stderr, "  skip %s\n", why.c_str());
+            ++r.skipped;
+            continue;
+        }
+        pipe.setSource(img.rgba.data(), img.w, img.h);
 
         renderOne(pipe, params, cfg, temporal);
 
-        char name[512];
-        snprintf(name, sizeof(name), "%s/frame_%05d.png", spec.outDir.c_str(), int(i));
-        if (!writeImage(name, pipe.readCanvas(), pipe.width(), pipe.height(), "png")) {
-            r.error = std::string("could not write ") + name;
+        // Numbered by frames written, not by input index: a skipped input
+        // would leave a gap, and ffmpeg's image2 reader stops at the first one.
+        char name[64];
+        snprintf(name, sizeof(name), "frame_%05lld.png", (long long)r.done);
+        const std::string outPath = (fs::path(spec.outDir) / name).string();
+        if (!writeImage(outPath, pipe.readCanvas(), pipe.width(), pipe.height(), "png")) {
+            r.error = "could not write " + outPath;
             break;
         }
 
@@ -220,8 +270,8 @@ Result runFrames(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
         p.total = int64_t(frames.size());
         p.msPerFrame = totalMs / double(r.done);
         p.drawn = pipe.lastDrawnCount();
-        p.width = w;
-        p.height = h;
+        p.width = img.w;
+        p.height = img.h;
         if (!report(onProgress, p)) { r.cancelled = true; break; }
     }
 

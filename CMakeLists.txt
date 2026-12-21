@@ -41,6 +41,7 @@ set(PAINTIFY_SOURCES
     src/ui_theme.cpp
     src/ui_widgets.cpp
     src/app_resources.cpp
+    src/image_io.cpp
 )
 if(APPLE)
     set(PAINTIFY_MAC_SOURCES
@@ -62,7 +63,7 @@ else()
     add_executable(paintify ${PAINTIFY_SOURCES} src/gfx_gl.cpp)
 endif()
 if(WIN32)
-    target_sources(paintify PRIVATE assets/icon/paintify.rc)
+    target_sources(paintify PRIVATE assets/icon/paintify.rc assets/windows/paintify.manifest)
     # rc.exe's inputs are not dependency-scanned; rebuild when the images change.
     set_source_files_properties(assets/icon/paintify.rc PROPERTIES OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/paintify.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/paintify.png")

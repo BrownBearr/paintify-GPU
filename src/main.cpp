@@ -1,5 +1,9 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_IMPLEMENTATION
+// Paths are UTF-8 throughout (dialogs, drops, argv under the UTF-8 manifest);
+// these make stb open them as UTF-16 on Windows rather than in the ANSI page.
+#define STBI_WINDOWS_UTF8
+#define STBIW_WINDOWS_UTF8
 #include <stb_image.h>
 #include <stb_image_write.h>
 
@@ -24,7 +28,9 @@
 #include "ui_theme.h"
 #include "ui_widgets.h"
 #include "app_resources.h"
+#include "image_io.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -249,7 +255,15 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--vpreset")         o.vpreset = next(i);
         else if (a == "--no-audio")        o.noAudio = true;
         else if (a == "--suffix")          o.batchSuffix = next(i);
-        else if (a == "--format")          o.batchFormat = next(i);
+        else if (a == "--format") {
+            o.batchFormat = next(i);
+            for (char& c : o.batchFormat) c = char(std::tolower((unsigned char)c));
+            if (o.batchFormat != "png" && o.batchFormat != "jpg" && o.batchFormat != "jpeg" &&
+                o.batchFormat != "bmp" && o.batchFormat != "tga") {
+                fprintf(stderr, "--format must be png, jpg, bmp or tga\n");
+                std::exit(2);
+            }
+        }
         else if (a == "--outdir")          o.outDir = next(i);
         else if (a == "--preset")          o.preset = next(i);
         else if (a == "--params")          o.paramsFile = next(i);
@@ -328,7 +342,8 @@ void applyOverrides(const Options& o, TuningParams& p, RenderConfig& cfg,
     set(p.relaxMoveScale, o.relaxMove);
     set(p.relaxCandidates, o.relaxCands);
     set(p.relaxRemove, o.relaxRemove);
-    p.jitterPerFrame = o.jitterPerFrame ? 1.f : 0.f;
+    // Only ever switches it on: a look loaded with --params keeps its own value.
+    if (o.jitterPerFrame) p.jitterPerFrame = 1.f;
 }
 
 // Fallback subject when no image is supplied: smooth colour ramps plus a few
@@ -360,18 +375,20 @@ std::vector<unsigned char> syntheticImage(int w, int h) {
     return px;
 }
 
-bool loadSource(Pipeline& pipe, const std::string& path, std::string* note) {
+bool loadSource(Pipeline& pipe, const std::string& path, std::string* note,
+                std::string* adjusted = nullptr) {
     if (!path.empty()) {
-        int w = 0, h = 0, n = 0;
-        unsigned char* px = stbi_load(path.c_str(), &w, &h, &n, 4);
-        if (px) {
-            const bool ok = pipe.setSource(px, w, h);
-            stbi_image_free(px);
-            *note = path + "  " + std::to_string(w) + "x" + std::to_string(h);
+        imageio::Image img;
+        std::string err;
+        if (imageio::load(path, &img, &err)) {
+            const bool ok = pipe.setSource(img.rgba.data(), img.w, img.h);
+            *note = path + "  " + std::to_string(img.w) + "x" + std::to_string(img.h);
+            const std::string adj = imageio::describeAdjustments(img);
+            if (adjusted) *adjusted = adj;
+            if (!adj.empty()) fprintf(stderr, "%s: %s\n", path.c_str(), adj.c_str());
             return ok;
         }
-        fprintf(stderr, "could not read %s (%s)\n",
-                path.c_str(), stbi_failure_reason());
+        fprintf(stderr, "%s\n", err.c_str());
         return false;
     }
     const int w = 1920, h = 1080;
@@ -380,14 +397,18 @@ bool loadSource(Pipeline& pipe, const std::string& path, std::string* note) {
     return pipe.setSource(px.data(), w, h);
 }
 
-bool writePng(const std::string& path, const std::vector<unsigned char>& px, int w, int h) {
+// Format follows the extension (png, jpg, bmp, tga), so `--out x.jpg` writes a
+// JPEG rather than PNG bytes under a .jpg name.
+bool writeCanvasImage(const std::string& path, const std::vector<unsigned char>& px,
+                      int w, int h) {
+    std::string ext = std::filesystem::path(path).extension().string();
+    for (char& c : ext) c = char(std::tolower((unsigned char)c));
+    const std::string format = (ext == ".jpg" || ext == ".jpeg") ? "jpg"
+                             : (ext == ".bmp") ? "bmp" : (ext == ".tga") ? "tga" : "png";
     // Canvas texel row 0 is image row 0 (stroke.vert does not flip y), and
     // readCanvas hands back texel rows in order, so the buffer is already
     // top-row-first and must not be flipped again.
-    if (!stbi_write_png(path.c_str(), w, h, 4, px.data(), w * 4)) {
-        fprintf(stderr, "failed to write %s\n", path.c_str());
-        return false;
-    }
+    if (!jobs::writeImage(path, px, w, h, format)) return false;
     printf("wrote %s (%dx%d)\n", path.c_str(), w, h);
     return true;
 }
@@ -416,6 +437,11 @@ struct Gui {
 
     std::string outDir;
     std::string videoOut;
+    // Set once the user picks or types a destination. Until then both follow
+    // the input, so opening a second file does not export over the first
+    // one's painting or into the first one's folder.
+    bool outDirChosen = false;
+    bool videoOutChosen = false;
     std::string format, suffix;
     double fpsOverride = 0.0;
     int crf = 21;
@@ -463,14 +489,15 @@ void acceptPaths(const std::vector<std::string>& paths, Pipeline& pipe,
     // Several files at once, or a folder, is a batch.
     if (paths.size() > 1 || fs::is_directory(paths[0], ec)) {
         std::vector<std::string> files;
+        std::string firstDir;   // where the batch's output goes by default
         for (const std::string& p : paths) {
             if (fs::is_directory(p, ec)) {
                 const std::vector<std::string> inDir = media::listImages(p);
                 files.insert(files.end(), inDir.begin(), inDir.end());
-                if (gui.outDir.empty() || gui.outDir == "frames_out")
-                    gui.outDir = (fs::path(p) / "painted").string();
+                if (firstDir.empty()) firstDir = (fs::path(p) / "painted").string();
             } else if (media::isImageExtension(p)) {
                 files.push_back(p);
+                if (firstDir.empty()) firstDir = fs::path(p).parent_path().string();
             }
         }
         if (files.empty()) {
@@ -487,6 +514,7 @@ void acceptPaths(const std::vector<std::string>& paths, Pipeline& pipe,
         gui.kind = InputKind::Images;
         gui.queue = files;
         gui.inputPath.clear();
+        if (!gui.outDirChosen && !firstDir.empty()) gui.outDir = firstDir;
         pipe.resetTemporal();
         gui.status = std::to_string(files.size()) + " images queued for export";
         gui.statusIsError = false;
@@ -510,33 +538,46 @@ void acceptPaths(const std::vector<std::string>& paths, Pipeline& pipe,
             gui.statusIsError = true;
             return;
         }
-        gui.kind = InputKind::Video;
+        // Decode the preview before committing anything, so a file ffmpeg
+        // cannot read leaves the current input exactly as it was.
+        const InputKind oldKind = gui.kind;
+        const std::string oldPath = gui.inputPath;
+        const media::VideoInfo oldInfo = gui.video;
+        const double oldAt = gui.previewAt;
         gui.inputPath = p;
         gui.video = info;
         gui.previewAt = 0.0;
-        gui.queue.clear();
-        if (gui.videoOut.empty() || gui.videoOut == "painted.mp4") {
-            gui.videoOut = (fs::path(p).parent_path() /
-                            (fs::path(p).stem().string() + "_painted.mp4")).string();
-        }
         if (!loadVideoPreview(pipe, gui, &note)) {
+            gui.kind = oldKind;
+            gui.inputPath = oldPath;
+            gui.video = oldInfo;
+            gui.previewAt = oldAt;
             gui.status = "ffmpeg could not decode a frame from " + fileName(p);
             gui.statusIsError = true;
-            gui.kind = InputKind::None;
             return;
         }
+        gui.kind = InputKind::Video;
+        gui.queue.clear();
+        if (!gui.videoOutChosen) {
+            // Keep the chosen container if the user picked one earlier.
+            std::string ext = fs::path(gui.videoOut).extension().string();
+            if (ext.empty()) ext = ".mp4";
+            gui.videoOut = (fs::path(p).parent_path() /
+                            (fs::path(p).stem().string() + "_painted" + ext)).string();
+        }
         {
-            char b[160];
-            const double dur = (info.fps > 0.0 && info.frames > 0)
-                             ? double(info.frames) / info.fps : 0.0;
-            snprintf(b, sizeof(b), "Video loaded: %lld frames, %.1f s", (long long)info.frames, dur);
+            char b[256];
+            snprintf(b, sizeof(b), "Video loaded: %lld frames, %.1f s%s", (long long)info.frames,
+                     info.duration,
+                     info.hdr ? "  (HDR clip: colours are not tone-mapped and may look flat)" : "");
             gui.status = b;
         }
         gui.statusIsError = false;
         return;
     }
 
-    if (!loadSource(pipe, p, &note)) {
+    std::string adjusted;
+    if (!loadSource(pipe, p, &note, &adjusted)) {
         gui.status = "Could not open " + p;
         gui.statusIsError = true;
         return;
@@ -545,9 +586,8 @@ void acceptPaths(const std::vector<std::string>& paths, Pipeline& pipe,
     gui.inputPath = p;
     gui.queue.clear();
     pipe.resetTemporal();
-    if (gui.outDir.empty() || gui.outDir == "frames_out")
-        gui.outDir = fs::path(p).parent_path().string();
-    gui.status.clear();
+    if (!gui.outDirChosen) gui.outDir = fs::path(p).parent_path().string();
+    gui.status = adjusted.empty() ? std::string() : fileName(p) + ": " + adjusted;
     gui.statusIsError = false;
 }
 
@@ -597,6 +637,11 @@ void updateView(View& v, int fbH, int vx, int vy, int vw, int vh,
     const float fy = v.xf.focusY < 0.f ? float(imgH) * 0.5f : v.xf.focusY;
     const float cx = float(vx) + float(vw) * 0.5f;
     const float cy = float(vy) + float(vh) * 0.5f;
+    // A negative focus is the "image centre" marker, so a pan or zoom past
+    // the left or top edge must clamp here, not be stored negative: it used
+    // to read back as the marker and snap the view to the centre.
+    auto keepX = [&](float x) { return std::clamp(x, 0.f, float(imgW)); };
+    auto keepY = [&](float y) { return std::clamp(y, 0.f, float(imgH)); };
 
     // The divider gets first refusal on a press: once the image fills the
     // viewport a pan would otherwise make it impossible to grab.
@@ -625,15 +670,15 @@ void updateView(View& v, int fbH, int vx, int vy, int vw, int vh,
     } else if (v.panning) {
         // One screen pixel of drag moves the image one screen pixel, whatever
         // the zoom -- hence dividing the delta by the scale to get image px.
-        v.xf.focusX = fx - io.MouseDelta.x * sx / scale;
-        v.xf.focusY = fy - io.MouseDelta.y * sy / scale;
+        v.xf.focusX = keepX(fx - io.MouseDelta.x * sx / scale);
+        v.xf.focusY = keepY(fy - io.MouseDelta.y * sy / scale);
     }
 
     if (over && trackpad && (io.MouseWheel != 0.f || io.MouseWheelH != 0.f)) {
         // Content follows the fingers. GLFW reports precise deltas in tenths
         // of a point, hence the 10.
-        v.xf.focusX = fx - io.MouseWheelH * 10.f * sx / scale;
-        v.xf.focusY = fy - io.MouseWheel * 10.f * sy / scale;
+        v.xf.focusX = keepX(fx - io.MouseWheelH * 10.f * sx / scale);
+        v.xf.focusY = keepY(fy - io.MouseWheel * 10.f * sy / scale);
     }
     const float wheel = trackpad ? 0.f : io.MouseWheel;
     if (over && (wheel != 0.f || pinch != 0.f)) {
@@ -645,8 +690,8 @@ void updateView(View& v, int fbH, int vx, int vy, int vw, int vh,
                                    0.25f, 64.f);
         const float s2 = fit * z;
         v.xf.zoom = z;
-        v.xf.focusX = ix - (mx - cx) / s2;
-        v.xf.focusY = iy + (my - cy) / s2;
+        v.xf.focusX = keepX(ix - (mx - cx) / s2);
+        v.xf.focusY = keepY(iy + (my - cy) / s2);
     }
 
     if (!io.WantTextInput) {
@@ -997,7 +1042,7 @@ int main(int argc, char** argv) {
         glFinish();
         pipe.refreshStats();
         if (opt.dump > 0) pipe.dumpStrokes(opt.dump);
-        const bool wrote = writePng(opt.out, pipe.readCanvas(), pipe.width(), pipe.height());
+        const bool wrote = writeCanvasImage(opt.out, pipe.readCanvas(), pipe.width(), pipe.height());
         printf("source: %s\n", sourceNote.c_str());
         printTimings(pipe, params.relaxAreaWeight);
         pipe.shutdown();
@@ -1075,6 +1120,14 @@ int main(int argc, char** argv) {
     bool temporal = params.frameDiffThreshold > 0.f;
     bool temporalChoiceMade = false;
     bool tensorOn = params.tensorSigma > 0.f;
+    // The Amount slider's value survives the toggle: switching smoothing off
+    // and on again returns to the same amount, and on means a visible 2 px
+    // rather than the 0.1 px the old max(0.1, sigma) produced.
+    float tensorAmount = tensorOn ? params.tensorSigma : 2.f;
+    auto syncTensor = [&]() {
+        tensorOn = params.tensorSigma > 0.f;
+        if (tensorOn) tensorAmount = params.tensorSigma;
+    };
     ViewMode view = ViewMode::Split;   // start split so the input is visible
     std::string shaderMsg = "Shaders compiled";
     View viewCtl;
@@ -1085,13 +1138,21 @@ int main(int argc, char** argv) {
     // --- what is loaded, and where it is going -------------------------
     Gui gui;
     gui.outDir = opt.outDir;
+    gui.outDirChosen = opt.outDir != "frames_out";   // --outdir given
     gui.format = opt.batchFormat;
     gui.suffix = opt.batchSuffix;
     gui.videoOut = "painted.mp4";
     gui.crf = opt.crf;
     gui.keepAudio = !opt.noAudio;
     gui.fpsOverride = opt.fps;
-    if (!opt.in.empty()) { gui.kind = InputKind::Image; gui.inputPath = opt.in; }
+    if (!opt.in.empty()) {
+        gui.kind = InputKind::Image;
+        gui.inputPath = opt.in;
+        // Beside the input, as a picked file would be, not ./frames_out
+        // relative to wherever the app was launched from.
+        if (!gui.outDirChosen)
+            gui.outDir = std::filesystem::path(opt.in).parent_path().string();
+    }
     // A video on the command line opens like a dropped one (preview frame,
     // scrub, Play) rather than being tried as a still.
     if (!opt.in.empty() && media::isVideoExtension(opt.in))
@@ -1114,7 +1175,7 @@ int main(int argc, char** argv) {
         pipe.resetTemporal();
         radiiText = radiiToString(cfg.radii);
         snprintf(radiiBuf, sizeof(radiiBuf), "%s", radiiText.c_str());
-        tensorOn = params.tensorSigma > 0.f;
+        syncTensor();
     };
 
     // --- realtime playback of a loaded video --------------------------------
@@ -1124,13 +1185,23 @@ int main(int argc, char** argv) {
     media::Reader player;
     std::vector<unsigned char> playFrame;
     double playT0 = 0.0, playFpsShown = 0.0, playFpsT = 0.0, playLogT = 0.0;
+    double playStart = 0.0;   // clip time of the player's first frame
     int64_t playCount = 0, playFpsCount = 0;
     // Live playback wants temporal coherence: paint carried along the flow,
     // repainted where the subject changed. Switched on (visibly, in the panel
     // and the status bar) if the user has not set it up already.
+    // Opens the player at `at` seconds. Play continues from the preview
+    // position (it used to restart from 0, so Pause was really Stop).
+    auto openPlayerAt = [&](double at, std::string* perr) -> bool {
+        if (at >= media::lastSeekable(gui.video)) at = 0.0;
+        playStart = at;
+        gui.previewAt = at;
+        return player.open(gui.inputPath, gui.video.width, gui.video.height,
+                           gui.video.fps, at, perr);
+    };
     auto startPlay = [&]() -> bool {
         std::string perr;
-        playing = player.open(gui.inputPath, gui.video.width, gui.video.height, &perr);
+        playing = openPlayerAt(gui.previewAt, &perr);
         playT0 = playFpsT = playLogT = glfwGetTime();
         playCount = playFpsCount = 0;
         pipe.resetTemporal();
@@ -1159,6 +1230,9 @@ int main(int argc, char** argv) {
         {"Images", "*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif"}};
     static const std::vector<filedialog::Filter> kVideoFilter = {
         {"Video", "*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v;*.wmv"}};
+    // What the writer can produce: H.264 in mp4/mov/mkv, VP9 in webm.
+    static const std::vector<filedialog::Filter> kVideoSaveFilter = {
+        {"Video", "*.mp4;*.mov;*.mkv;*.webm"}};
     static const std::vector<filedialog::Filter> kParamFilter = {
         {"Paintify look", "*.sbr"}};
 
@@ -1261,7 +1335,12 @@ int main(int argc, char** argv) {
         // used the new one.
         radiiText = radiiToString(cfg.radii);
         snprintf(radiiBuf, sizeof(radiiBuf), "%s", radiiText.c_str());
-        tensorOn = params.tensorSigma > 0.f;
+        syncTensor();
+        // The look decides whether video strokes are held between frames;
+        // the toggle mirrors it, or export would ignore the look's setting.
+        temporal = params.frameDiffThreshold > 0.f;
+        temporalChoiceMade = true;
+        pipe.resetTemporal();
         pipe.buildBrushTiles(cfg.radii, cfg.bristleDensity);
         gui.status = perr.empty() ? ("Opened look " + fileName(p))
                                   : (fileName(p) + ": " + perr);
@@ -1279,6 +1358,13 @@ int main(int argc, char** argv) {
              : view == ViewMode::Split   ? ViewMode::Source : ViewMode::Painted;
     };
     auto reloadShaders = [&]() {
+        // The export pump keeps the menus live; swapping programs between two
+        // frames of one export would paint the rest of it differently.
+        if (gui.exporting) {
+            gui.status = "Shaders can't be reloaded during an export";
+            gui.statusIsError = true;
+            return;
+        }
         std::string err;
         const bool ok = pipe.reloadShaders(&err);
         shaderMsg = ok ? "Shaders reloaded" : err;
@@ -1460,7 +1546,7 @@ int main(int argc, char** argv) {
                                 applyPreset(kPresets[presetIdx], params, cfg, &radiiText);
                                 cfg.layerSpecs.clear();
                                 snprintf(radiiBuf, sizeof(radiiBuf), "%s", radiiText.c_str());
-                                tensorOn = params.tensorSigma > 0.f;
+                                syncTensor();
                                 lookDirty = true;
                             };
                             if (!cfg.layerSpecs.empty())
@@ -1627,7 +1713,7 @@ int main(int argc, char** argv) {
                            "Uses a smoother direction field (structure tensor). Good for "
                            "faces and soft gradients.");
                 ui::BeginDisabledWhy(!tensorOn, "Turn on Smooth directions first.");
-                sf("Amount##tensor", &params.tensorSigma, 0.5f, 8.f, "%.1f", nullptr);
+                sf("Amount##tensor", &tensorAmount, 0.5f, 8.f, "%.1f", nullptr);
                 ui::EndDisabledWhy();
                 // Edge Tangent Flow: a filter on the field, not a stroke setting.
                 const int defEtf = kDefC.etfIterations;
@@ -1853,14 +1939,16 @@ int main(int argc, char** argv) {
                 ui::Text(ui::F.body, ui::C.textSecondary, "Save to");
                 snprintf(buf, sizeof(buf), "%s", gui.videoOut.c_str());
                 if (ui::InputField("##videoOut", buf, sizeof(buf), 0, nullptr,
-                                   ImGui::GetContentRegionAvail().x - bw - ui::px(ui::M.s2)))
+                                   ImGui::GetContentRegionAvail().x - bw - ui::px(ui::M.s2))) {
                     gui.videoOut = buf;
+                    gui.videoOutChosen = true;
+                }
                 ImGui::SameLine(0.f, ui::px(ui::M.s2));
                 if (ui::Button("Choose...##video")) {
                     const std::string p = filedialog::saveFile(
-                        "Save painted video as", kVideoFilter,
+                        "Save painted video as", kVideoSaveFilter,
                         fileName(gui.videoOut).c_str(), "mp4");
-                    if (!p.empty()) gui.videoOut = p;
+                    if (!p.empty()) { gui.videoOut = p; gui.videoOutChosen = true; }
                 }
                 ui::Gap(ui::M.s2);
                 // CRF runs the wrong way for a slider (lower = better), so the
@@ -1898,12 +1986,14 @@ int main(int argc, char** argv) {
                 ui::Text(ui::F.body, ui::C.textSecondary, "Save to folder");
                 snprintf(buf, sizeof(buf), "%s", gui.outDir.c_str());
                 if (ui::InputField("##outDir", buf, sizeof(buf), 0, nullptr,
-                                   ImGui::GetContentRegionAvail().x - bw - ui::px(ui::M.s2)))
+                                   ImGui::GetContentRegionAvail().x - bw - ui::px(ui::M.s2))) {
                     gui.outDir = buf;
+                    gui.outDirChosen = true;
+                }
                 ImGui::SameLine(0.f, ui::px(ui::M.s2));
                 if (ui::Button("Choose...##folder")) {
                     const std::string p = filedialog::pickFolder("Choose where to save");
-                    if (!p.empty()) gui.outDir = p;
+                    if (!p.empty()) { gui.outDir = p; gui.outDirChosen = true; }
                 }
                 ui::Gap(ui::M.s1);
                 char sbuf[128];
@@ -2149,8 +2239,7 @@ int main(int argc, char** argv) {
             ui::Tooltip(playing ? "Pause playback" : "Paint the clip in realtime", "Space");
             ImGui::SameLine();
 
-            const double dur = (gui.video.fps > 0.0 && gui.video.frames > 0)
-                             ? double(gui.video.frames) / gui.video.fps : 0.0;
+            const double dur = gui.video.duration;
             char info[160];
             if (playing)
                 snprintf(info, sizeof(info), "%.1f / %.0f fps painted", playFpsShown,
@@ -2171,13 +2260,24 @@ int main(int argc, char** argv) {
             bool released = false;
             o.released = &released;
             o.help = "Preview frame. The clip seeks when you let go.";
-            if (ui::ScrubFloat("Preview at", &at, 0.f, float(std::max(dur, 0.1)), o)) {
-                gui.previewAt = at;
-                if (playing) pipe.resetTemporal();
-            }
+            // The range ends at the last frame that a seek can reach: the
+            // clip's own duration asks for a frame that does not exist.
+            const float lastAt = float(std::max(media::lastSeekable(gui.video), 0.1));
+            if (ui::ScrubFloat("Preview at", &at, 0.f, lastAt, o)) gui.previewAt = at;
             if (released) {
-                gui.previewRequested = gui.previewAt;
-                gui.previewDelay = 0;
+                if (playing) {
+                    // Seek the running player rather than flashing one decoded
+                    // frame and carrying on from the old position.
+                    std::string perr;
+                    pipe.resetTemporal();
+                    playing = openPlayerAt(gui.previewAt, &perr);
+                    playT0 = glfwGetTime();
+                    playCount = 0;
+                    if (!playing) { gui.status = perr; gui.statusIsError = true; }
+                } else {
+                    gui.previewRequested = gui.previewAt;
+                    gui.previewDelay = 0;
+                }
             }
             ImGui::SameLine(0.f, ui::px(ui::M.s4));
             ui::BarText(ui::F.mono, ui::C.textTertiary, info);
@@ -2663,17 +2763,17 @@ int main(int argc, char** argv) {
     bool painted = true;   // last frame repainted the canvas
     while (!glfwWindowShouldClose(win)) {
         ++shownFrames;
-#ifdef __APPLE__
         // At rest -- a still nobody is touching -- wait for input instead of
         // redrawing at the display rate. The short timeout keeps hover delays
-        // and tooltips ticking. Battery life is a Mac feature too.
+        // and tooltips ticking. Minimised, there is nothing to draw at all.
         const bool busy = playing || painted || !pendingOpen.empty() || gui.startExport ||
                           gui.previewRequested >= 0.0 || pendingScale > 0.f;
-        if (busy) glfwPollEvents();
+        if (glfwGetWindowAttrib(win, GLFW_ICONIFIED) && !playing && !gui.startExport)
+            glfwWaitEventsTimeout(0.25);
+        else if (busy) glfwPollEvents();
         else glfwWaitEventsTimeout(0.1);
+#ifdef __APPLE__
         for (std::string& p : macapp::takeOpenedPaths()) droppedPaths.push_back(std::move(p));
-#else
-        glfwPollEvents();
 #endif
 
         if (pendingScale > 0.f) {
@@ -2699,7 +2799,7 @@ int main(int argc, char** argv) {
             if (now >= playT0 + double(playCount) / fps) {
                 if (!player.read(playFrame)) {          // end of clip: loop
                     std::string perr;
-                    player.open(gui.inputPath, gui.video.width, gui.video.height, &perr);
+                    openPlayerAt(0.0, &perr);
                     pipe.resetTemporal();
                     playT0 = now;
                     playCount = 0;
@@ -2707,6 +2807,7 @@ int main(int argc, char** argv) {
                 }
                 if (playing) {
                     pipe.setSource(playFrame.data(), gui.video.width, gui.video.height);
+                    gui.previewAt = playStart + double(playCount) / fps;
                     ++playCount;
                     ++playFpsCount;
                 }
@@ -2758,7 +2859,7 @@ int main(int argc, char** argv) {
         }
 
         const double t0 = glfwGetTime();
-        params.tensorSigma = tensorOn ? std::max(0.1f, params.tensorSigma) : 0.f;
+        params.tensorSigma = tensorOn ? std::clamp(tensorAmount, 0.5f, 8.f) : 0.f;
         // Paint only when an input actually changed: a still that nobody is
         // touching is painted once, not 60 times a second.
         painted = pipe.renderIfChanged(params, cfg, playing && temporal);
@@ -2869,7 +2970,7 @@ int main(int argc, char** argv) {
             const bool existed = fs::exists(opt.out, ec);
             const fs::path abs = fs::absolute(opt.out, ec);
             const std::string shownPath = (ec ? fs::path(opt.out) : abs).string();
-            const bool ok = writePng(opt.out, pipe.readCanvas(), pipe.width(), pipe.height());
+            const bool ok = writeCanvasImage(opt.out, pipe.readCanvas(), pipe.width(), pipe.height());
             gui.status = ok ? ("Saved snapshot " + shownPath + (existed ? " (replaced)" : ""))
                             : ("Could not save " + shownPath);
             gui.statusIsError = !ok;
@@ -2936,10 +3037,20 @@ int main(int argc, char** argv) {
             escArmedUntil = 0.0;
             lastExportOk = false;
 
+            double pumpDrawT = 0.0;
             auto pump = [&](const jobs::Progress& p) {
                 gui.progress = p;
                 glfwPollEvents();
                 if (glfwWindowShouldClose(win)) return false;
+                // Redraw the progress at ~30 Hz, not once per exported frame:
+                // a vsynced present per frame capped export at the display's
+                // refresh rate, and a hidden window can block on a drawable.
+                // Input still arrives every call; ImGui queues it for the next
+                // drawn frame, so Esc is never lost.
+                const double now = glfwGetTime();
+                if (now - pumpDrawT < 1.0 / 30.0 || glfwGetWindowAttrib(win, GLFW_ICONIFIED))
+                    return !gui.cancel;
+                pumpDrawT = now;
 
                 const Layout PL = computeLayout();
                 gfx::beginFrame(win);
