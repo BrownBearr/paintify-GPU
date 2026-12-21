@@ -346,14 +346,19 @@ void reportErrors(id<MTLCommandBuffer> cb) {
 void submit(bool wait) {
     endEncoder();
     if (!g->cb) return;
-    id<MTLCommandBuffer> cb = g->cb;
-    g->cb = nil;
-    if (g->cbHasWork) g->lastCb = cb;
-    g->cbHasWork = false;
-    [cb commit];
-    if (wait) {
-        [cb waitUntilCompleted];
-        reportErrors(cb);
+    // Its own pool: the CLI and the paint before a displayed frame run with
+    // no outer pool, and the finished buffer would otherwise live (with every
+    // texture it touched) until the process ends.
+    @autoreleasepool {
+        id<MTLCommandBuffer> cb = g->cb;
+        g->cb = nil;
+        if (g->cbHasWork) g->lastCb = cb;
+        g->cbHasWork = false;
+        [cb commit];
+        if (wait) {
+            [cb waitUntilCompleted];
+            reportErrors(cb);
+        }
     }
 }
 
@@ -385,7 +390,10 @@ MTLSamplerMinMagFilter minMag(GLenum f) {
 }
 
 id<MTLSamplerState> samplerFor(const Texture& t) {
-    const uint32_t key = (uint32_t(t.minF & 0xff) << 0) | (uint32_t(t.magF & 0xff) << 8) |
+    // GL filter enums are 0x2600/0x2601 and 0x2700-0x2703, so the low byte
+    // alone made NEAREST and NEAREST_MIPMAP_NEAREST share one sampler.
+    auto code = [](GLenum f) { return uint32_t(f & 0x3u) | (uint32_t((f >> 8) & 0x1u) << 2); };
+    const uint32_t key = (code(t.minF) << 0) | (code(t.magF) << 8) |
                          (uint32_t(t.wrapS == GL_REPEAT) << 16) | (uint32_t(t.wrapT == GL_REPEAT) << 17) |
                          (uint32_t(t.levels > 1) << 18);
     auto it = g->samplers.find(key);
@@ -468,6 +476,7 @@ void uploadRegion(Texture& t, int level, int x, int y, int z, int w, int h, int 
 // Reads `size` bytes of a buffer back to the CPU, waiting for the GPU.
 void readBuffer(Buffer& b, size_t offset, size_t size, void* out) {
     if (b.uniform) {
+        if (offset >= b.shadow.size()) return;
         std::memcpy(out, b.shadow.data() + offset, std::min(size, b.shadow.size() - offset));
         return;
     }
@@ -672,15 +681,17 @@ id<MTLRenderCommandEncoder> renderEnc(GLuint fboId) {
     endEncoder();
     Framebuffer* fb = g->fbos.get(fboId);
     if (!fb) return nil;
-    MTLRenderPassDescriptor* d = [MTLRenderPassDescriptor renderPassDescriptor];
-    for (int i = 0; i < 2; ++i) {
-        Texture* t = g->textures.get(fb->color[i]);
-        if (!t) continue;
-        d.colorAttachments[i].texture = t->tex;
-        d.colorAttachments[i].loadAction = MTLLoadActionLoad;
-        d.colorAttachments[i].storeAction = MTLStoreActionStore;
-    }
+    // The descriptor is autoreleased and holds the attachments, so it is made
+    // inside the pool too.
     @autoreleasepool {
+        MTLRenderPassDescriptor* d = [MTLRenderPassDescriptor renderPassDescriptor];
+        for (int i = 0; i < 2; ++i) {
+            Texture* t = g->textures.get(fb->color[i]);
+            if (!t) continue;
+            d.colorAttachments[i].texture = t->tex;
+            d.colorAttachments[i].loadAction = MTLLoadActionLoad;
+            d.colorAttachments[i].storeAction = MTLStoreActionStore;
+        }
         g->render = [cmd() renderCommandEncoderWithDescriptor:d];
     }
     g->cbHasWork = true;
@@ -728,13 +739,17 @@ bool init() {
         g->queue = [dev newCommandQueue];
         g->unified = dev.hasUnifiedMemory;
         g->name = dev.name.UTF8String;
-        g->dummy = [dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
-        std::memset(g->dummy.contents, 0, 256);
+        // A uniform block can be up to 64 KB (Style is about 1 KB), and an
+        // unbound slot gets this buffer, so it must be at least that large.
+        g->dummy = [dev newBufferWithLength:65536 options:MTLResourceStorageModeShared];
+        std::memset(g->dummy.contents, 0, 65536);
         MTLTextureDescriptor* td =
             [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
                                                                width:1 height:1 mipmapped:NO];
         td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        td.storageMode = MTLStorageModeShared;
+        // Intel and AMD Macs do not allow Shared textures; Managed works on
+        // every Mac and still takes replaceRegion.
+        td.storageMode = g->unified ? MTLStorageModeShared : MTLStorageModeManaged;
         g->dummy2D = [dev newTextureWithDescriptor:td];
         td.textureType = MTLTextureType2DArray;
         g->dummyArray = [dev newTextureWithDescriptor:td];
@@ -1083,7 +1098,7 @@ void glClearNamedBufferSubData(GLuint name, GLenum, GLintptr offset, GLsizeiptr 
     uint32_t pattern = 0;
     if (data) std::memcpy(&pattern, data, 4);
     if (b->uniform) {
-        for (GLsizeiptr i = 0; i + 4 <= size; i += 4)
+        for (GLsizeiptr i = 0; i + 4 <= size && size_t(offset + i + 4) <= b->shadow.size(); i += 4)
             std::memcpy(b->shadow.data() + offset + i, &pattern, 4);
         return;
     }

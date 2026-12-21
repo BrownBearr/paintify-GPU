@@ -37,4 +37,19 @@ void present(GLFWwindow* win);
 
 ImTextureID textureId(GLuint tex);
 
+// Brackets GPU work that is not a displayed frame: one frame of a CLI job, or
+// the paint that runs before beginFrame. On macOS it is an autorelease pool,
+// without which Metal's command buffers and the textures they hold pile up
+// until the process exits. Nothing on GL.
+class WorkScope {
+public:
+    WorkScope();
+    ~WorkScope();
+    WorkScope(const WorkScope&) = delete;
+    WorkScope& operator=(const WorkScope&) = delete;
+
+private:
+    void* m_pool = nullptr;
+};
+
 } // namespace gfx

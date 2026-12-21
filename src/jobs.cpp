@@ -1,4 +1,5 @@
 #include "jobs.h"
+#include "gfx.h"
 #include "image_io.h"
 #include "media.h"
 
@@ -104,6 +105,7 @@ Result runVideo(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
     double totalMs = 0.0;
 
     while (reader.read(frame)) {
+        gfx::WorkScope scope;
         pipe.setSource(frame.data(), info.width, info.height);
         renderOne(pipe, params, cfg, temporal);
 
@@ -164,6 +166,7 @@ Result runBatch(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
     double totalMs = 0.0;
     std::set<std::string> used;   // output names already written by this batch
     for (const std::string& f : files) {
+        gfx::WorkScope scope;
         imageio::Image img;
         std::string why;
         if (!imageio::load(f, &img, &why)) {
@@ -241,6 +244,7 @@ Result runFrames(Pipeline& pipe, TuningParams params, const RenderConfig& cfg,
     double totalMs = 0.0;
 
     for (size_t i = 0; i < frames.size(); ++i) {
+        gfx::WorkScope scope;
         imageio::Image img;
         std::string why;
         if (!imageio::load(frames[i], &img, &why)) {

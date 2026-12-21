@@ -2762,6 +2762,8 @@ int main(int argc, char** argv) {
     uint64_t shownFrames = 0;
     bool painted = true;   // last frame repainted the canvas
     while (!glfwWindowShouldClose(win)) {
+        // The paint below runs before beginFrame opens the frame's pool.
+        gfx::WorkScope framePool;
         ++shownFrames;
         // At rest -- a still nobody is touching -- wait for input instead of
         // redrawing at the display rate. The short timeout keeps hover delays

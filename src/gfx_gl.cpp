@@ -79,4 +79,7 @@ void present(GLFWwindow* win) { glfwSwapBuffers(win); }
 
 ImTextureID textureId(GLuint tex) { return ImTextureID(intptr_t(tex)); }
 
+WorkScope::WorkScope() = default;
+WorkScope::~WorkScope() = default;
+
 } // namespace gfx
