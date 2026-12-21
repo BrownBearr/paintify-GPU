@@ -496,7 +496,7 @@ brushkit paints a style in several passes with different brushes. Here each Hert
 ## Things that are easy to break
 
 - `StyleParams` and `style.glsl` must match field for field. `static_assert(sizeof(StyleParams) == 65 * 16)` guards the size, not the order. Add fields only in groups of four at the end of the `bk[]` block, and bump the array size in `style.glsl`.
-- `.sbr` files store the style block as raw floats in layout order. When the count does not match, the loader keeps the common prefix and warns. That is only right if fields are appended, never reordered; moving to keyed `style.<field>` lines would remove the hazard.
+- `.sbr` version 2 stores each `StyleParams` member as a `style.<name>` line, from the `kStyleFields` table in `paramfile.cpp`. A `static_assert` fails the build if a member is added to `style.h` without a row there. Renaming a member renames its key, so keep the old name readable when you do. Version 1 files (one `style-block` run of floats in layout order) still load; a count mismatch keeps the common prefix and warns.
 - `styles.cpp` multiplies every style length by `scale`. Since the brush-only change nothing passes a scale other than 1 and `styles::autoScale` is unused, so pixel-valued brush knobs are absolute pixels: a look reads differently at 1000 px and at 6000 px.
 - `post.comp` binds `uSrc` on unit 4, which is also the brush array's unit. The raster pass rebinds the brush before every draw, so keep that rebind.
 

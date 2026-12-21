@@ -16,7 +16,7 @@ The gap is the opposite side: approachability (presets, gallery, undo), local co
 
 | # | Feature | Why | How |
 |---|---|---|---|
-| 1 | **Ship the 23 full looks as one-click presets** | `styles.cpp` already holds 23 complete era recipes (palettes, grounds, washes, halftone, bokashi, facets, contours). Since the brush-only change only their mark fields are used. This is a style list on the scale of FotoSketcher's, for free | A "Looks" list beside the brush picker that calls `styles::apply` with the whole recipe; keep "Brush only" as today's behaviour. Needs the keyed `.sbr` format (Cleanup, item 1) first so saved looks survive changes |
+| 1 | **Ship the 23 full looks as one-click presets** | `styles.cpp` already holds 23 complete era recipes (palettes, grounds, washes, halftone, bokashi, facets, contours). Since the brush-only change only their mark fields are used. This is a style list on the scale of FotoSketcher's, for free | A "Looks" list beside the brush picker that calls `styles::apply` with the whole recipe; keep "Brush only" as today's behaviour. Saved looks already store every style field by name, so they survive later changes |
 | 2 | **Undo/redo + history strip** | Every competitor has it; Paintify has none (the Mac Edit menu shows it greyed out) | `TuningParams`, `RenderConfig` and `StyleParams` are plain structs: push a copy on slider release into a ring buffer, Ctrl+Z / Ctrl+Shift+Z, keep the viewport. A strip of 64 px thumbnails from a mip readback |
 | 3 | **Watch-it-paint timelapse export** (MP4, GIF, 9:16) | The most shareable output in this category (DAP, Procreate, PaintSnap, the "Painted" app). Near free here | Strokes are already drawn coarse to fine in chunks. For output frame k, draw the first k·N/F instances per layer through the existing writer, with an ease-in and an end hold. A "stop here" slider gives an unfinished-painting still |
 | 4 | **Seed and variations** | FotoSketcher users asked for a seed until 4.70 added one. `st.seed` is written but no shader reads it | Fold the seed into `brushHash` and `frameSalt`. "Variations" renders four 256 px proxies with seed +1..+4; click to adopt |
@@ -57,14 +57,13 @@ The gap is the opposite side: approachability (presets, gallery, undo), local co
 
 ## Cleanup still open
 
-1. **Keyed `.sbr` style fields.** The style block is 129 raw floats in struct order; the loader now salvages the common prefix, but any reorder silently scrambles saved looks. Move to `style.<field> value` lines from one field table, write `version 2`, keep reading v1. Do this before item 1.
-2. **Split `main.cpp`** (3,000 lines, mostly lambdas capturing `main()` locals). Step one moves the free functions out (CLI parsing, CLI runners, source loading, canvas view), about 700 lines, no behaviour change. Step two turns the interactive part into an `App` class.
-3. **Mac:** an unsaved-look prompt on quit, and skipping frames when the window is occluded (export can stall on `nextDrawable`); a link-time pipeline probe so a broken stroke shader fails reload instead of silently drawing nothing.
-4. **Windows:** no console window for the GUI, a VERSIONINFO resource.
-5. **Deterministic seed compaction.** Atomic appends can order seeds, and so stroke draw order, differently between runs and GPUs (about 0.3% of pixels per the architecture notes), so "same painting every time" is close but not exact. A prefix scan makes it exact and makes golden-image tests possible.
-6. **Inverted controls.** "Detail" (higher means fewer strokes) and "Repaint sensitivity" read backwards.
-7. **Release flow.** Every push to `main` rebuilds and clobbers the assets of the existing `v0.3.0` release. Release on `v*` tags instead.
-8. **No LICENSE file.** The repo is all-rights-reserved by default. Nothing bundled blocks a permissive licence.
+1. **Split `main.cpp`** (3,000 lines, mostly lambdas capturing `main()` locals). Step one moves the free functions out (CLI parsing, CLI runners, source loading, canvas view), about 700 lines, no behaviour change. Step two turns the interactive part into an `App` class.
+2. **Mac:** an unsaved-look prompt on quit, and skipping frames when the window is occluded (export can stall on `nextDrawable`); a link-time pipeline probe so a broken stroke shader fails reload instead of silently drawing nothing.
+3. **Windows:** no console window for the GUI, a VERSIONINFO resource.
+4. **Deterministic seed compaction.** Atomic appends can order seeds, and so stroke draw order, differently between runs and GPUs (about 0.3% of pixels per the architecture notes), so "same painting every time" is close but not exact. A prefix scan makes it exact and makes golden-image tests possible.
+5. **Inverted controls.** "Detail" (higher means fewer strokes) and "Repaint sensitivity" read backwards.
+6. **Release flow.** Every push to `main` rebuilds and clobbers the assets of the existing `v0.3.0` release. Release on `v*` tags instead.
+7. **No LICENSE file.** The repo is all-rights-reserved by default. Nothing bundled blocks a permissive licence.
 
 ## Licence notes for porting
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -46,6 +47,64 @@ const Field kFields[] = {
     {"relax-remove",     &TuningParams::relaxRemove},
     {"etf-radius",       &TuningParams::etfRadius},
 };
+
+// Every StyleParams member under its name in style.h, written as
+// `style.<name> value` (an array on one line). Keyed lines mean a field can be
+// added, moved or retired without changing what any other saved value means;
+// version 1 wrote the struct as one run of floats in layout order, so a
+// reordered field silently became another knob.
+struct StyleField {
+    const char* key;
+    size_t offset;   // in floats
+    int count;
+};
+
+#define SF(name) {#name, offsetof(StyleParams, name) / sizeof(float), \
+                  int(sizeof(StyleParams::name) / sizeof(float))}
+constexpr StyleField kStyleFields[] = {
+    SF(enabled), SF(brushModel), SF(strokesOff), SF(widthScale), SF(tip), SF(capFrac),
+    SF(taperStart), SF(taperEnd), SF(tipMin), SF(swell), SF(bristles), SF(bristleClump),
+    SF(bristleContrast), SF(bristleAlpha), SF(colorJitter), SF(load), SF(dryout), SF(dryTooth),
+    SF(streakNoise), SF(streakLen), SF(edgeRough), SF(edgeSoft), SF(endJag), SF(pickup),
+    SF(smear), SF(smearLen), SF(impasto), SF(ridge), SF(startBlob), SF(flatten), SF(groove),
+    SF(groovePx), SF(grooveColor), SF(fieldMode), SF(fieldMix), SF(fallbackAngle),
+    SF(coherenceMin), SF(minFieldMag), SF(vortexX), SF(vortexY), SF(vortexSpiral),
+    SF(vortexRadius), SF(patchCell), SF(patchJitter), SF(patchQuant), SF(perturb),
+    SF(perturbScale), SF(curlScale), SF(waveLen), SF(waveAmp), SF(waveAngle), SF(fallbackMode),
+    SF(paletteCount), SF(palettePull), SF(labJitterL), SF(labJitterAB), SF(saturation),
+    SF(value), SF(contrast), SF(lift), SF(warmCool), SF(tenebrism), SF(fauve), SF(fleckProb),
+    SF(hueShift), SF(optical), SF(valueGate), SF(ink), SF(support), SF(supportScale), SF(weave),
+    SF(underOpacity), SF(groundR), SF(groundG), SF(groundB), SF(groundMode), SF(finish),
+    SF(reliefScale), SF(impastoLight), SF(specular), SF(shininess), SF(lightX), SF(lightY),
+    SF(elevation), SF(varnish), SF(varnishR), SF(varnishG), SF(varnishB), SF(crackle),
+    SF(crackleSize), SF(vignette), SF(grain), SF(finalSat), SF(finalContrast), SF(licStrength),
+    SF(licLength), SF(contour), SF(contourWidth), SF(contourThreshold), SF(contourWobble),
+    SF(contourR), SF(contourG), SF(contourB), SF(contourSigma), SF(kuwahara), SF(outline),
+    SF(outlineWidth), SF(outlineContrast), SF(halftone), SF(halftoneSpacing), SF(caustics),
+    SF(causticScale), SF(watercolor), SF(edgeDarken), SF(granulation), SF(bokashi), SF(rain),
+    SF(rainAngle), SF(rainDensity), SF(rainLength), SF(rainAlpha), SF(seed), SF(time),
+    SF(flatMottle), SF(woodgrain), SF(posterize), SF(facet), SF(facetCell), SF(autoVortex),
+    SF(border), SF(temporalRefresh), SF(pad1), SF(palette), SF(layerA), SF(layerB),
+};
+#undef SF
+
+// The table must cover the struct exactly, in order, so that a member added to
+// style.h without a row here fails the build instead of not being saved.
+constexpr bool styleFieldsCoverStruct() {
+    size_t next = 0;
+    for (const StyleField& f : kStyleFields) {
+        if (f.offset != next) return false;
+        next += size_t(f.count);
+    }
+    return next == sizeof(StyleParams) / sizeof(float);
+}
+static_assert(styleFieldsCoverStruct(), "kStyleFields must list every StyleParams member in order");
+
+const StyleField* findStyleField(const std::string& name) {
+    for (const StyleField& f : kStyleFields)
+        if (name == f.key) return &f;
+    return nullptr;
+}
 
 const char* underpaintName(Underpaint u) {
     switch (u) {
@@ -94,7 +153,7 @@ bool save(const std::string& path, const TuningParams& p, const RenderConfig& cf
     }
 
     f << "# Paintify parameters\n";
-    f << "version 1\n\n";
+    f << "version 2\n\n";
     f << "radii " << radiiToString(cfg.radii) << "\n";
     f << "underpaint " << underpaintName(cfg.underpaint) << "\n";
     f << "bristle-density " << cfg.bristleDensity << "\n";
@@ -117,12 +176,16 @@ bool save(const std::string& path, const TuningParams& p, const RenderConfig& cf
             f << "layer " << i << ' ' << l.maxLen << ' ' << l.minLen << ' ' << l.threshold << ' '
               << l.curvature << ' ' << l.opacity << ' ' << l.gridFactor << '\n';
         }
-        // The whole block, in layout order: every knob of the brush, field,
-        // colour, ground and finish, including anything tweaked in the GUI.
+        // Every knob of the brush, field, colour, ground and finish, including
+        // anything tweaked in the GUI and the ones at their defaults: a later
+        // build may change a default, and the look should not change with it.
         const float* v = reinterpret_cast<const float*>(st);
-        f << "style-block";
-        for (size_t i = 0; i < sizeof(StyleParams) / sizeof(float); ++i) f << ' ' << v[i];
-        f << '\n';
+        for (const StyleField& sf : kStyleFields) {
+            if (std::strncmp(sf.key, "pad", 3) == 0) continue;
+            f << "style." << sf.key;
+            for (int k = 0; k < sf.count; ++k) f << ' ' << v[sf.offset + size_t(k)];
+            f << '\n';
+        }
     }
 
     // close() flushes: a full disk shows up here, not at the first write.
@@ -163,6 +226,19 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
             if (cfg) cfg->radii = parseRadii(rest);
             continue;
         }
+        if (key.compare(0, 6, "style.") == 0) {
+            const StyleField* sf = findStyleField(key.substr(6));
+            if (!sf) { ++unknown; continue; }
+            if (st) {
+                float* v = reinterpret_cast<float*>(st);
+                std::string tok;
+                for (int k = 0; k < sf->count && (ls >> tok); ++k)
+                    v[sf->offset + size_t(k)] = std::strtof(tok.c_str(), nullptr);
+                if (haveStyle) *haveStyle = true;
+            }
+            continue;
+        }
+        // Version 1's style block: the struct as one run of floats.
         if (key == "style-block") {
             std::vector<float> vals;
             std::string tok;
@@ -198,7 +274,7 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
         if (!(ls >> value)) continue;
 
         if (key == "version") {
-            if (value != "1") {
+            if (value != "1" && value != "2") {
                 if (err) *err = "unsupported Paintify settings version " + value;
                 return false;
             }
