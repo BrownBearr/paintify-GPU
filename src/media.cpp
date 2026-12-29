@@ -1,6 +1,7 @@
 #include "media.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -75,6 +76,26 @@ double parseRate(const std::string& s) {
     const double num = atof(s.substr(0, slash).c_str());
     const double den = atof(s.substr(slash + 1).c_str());
     return (den != 0.0) ? num / den : 0.0;
+}
+
+// ffmpeg 5.1 added -fps_mode and 7.0 removed -vsync, so neither flag works on
+// every install. Release builds print "ffmpeg version 6.1.1" or "n7.1";
+// git builds ("N-112233-g...") are recent and take -fps_mode.
+const char* passthroughFlag() {
+    static const char* flag = [] {
+        const std::string v = capture("ffmpeg -version");
+        const size_t at = v.find("version ");
+        if (at == std::string::npos) return "-fps_mode passthrough";
+        size_t i = at + 8;
+        if (i < v.size() && (v[i] == 'n' || v[i] == 'N')) ++i;
+        if (i >= v.size() || !std::isdigit(static_cast<unsigned char>(v[i])))
+            return "-fps_mode passthrough";
+        const int major = std::atoi(v.c_str() + i);
+        const size_t dot = v.find('.', i);
+        const int minor = dot != std::string::npos ? std::atoi(v.c_str() + dot + 1) : 0;
+        return (major < 5 || (major == 5 && minor < 1)) ? "-vsync 0" : "-fps_mode passthrough";
+    }();
+    return flag;
 }
 
 } // namespace
@@ -156,11 +177,11 @@ bool Reader::open(const std::string& path, int w, int h, std::string* err) {
     close();
     m_frameBytes = size_t(w) * size_t(h) * 4;
 
-    // -vsync 0 keeps decoded frames one-to-one with what ffprobe counted,
+    // Passthrough keeps decoded frames one-to-one with what ffprobe counted,
     // instead of ffmpeg duplicating or dropping to fit a timebase.
     const std::string cmd =
         "ffmpeg -v error -nostdin -i " + q(path) +
-        " -f rawvideo -pix_fmt rgba -vsync 0 -";
+        " -f rawvideo -pix_fmt rgba " + passthroughFlag() + " -";
     m_pipe = SBR_POPEN(shellWrap(cmd).c_str(), SBR_READ);
     if (!m_pipe) {
         if (err) *err = "could not start ffmpeg to read " + path;
