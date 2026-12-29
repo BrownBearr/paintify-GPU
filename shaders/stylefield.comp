@@ -28,7 +28,7 @@ vec2 d2(float a) { return vec2(cos(2.0 * a), sin(2.0 * a)); }
 // Orthogonal axes can cancel in doubled-angle space. Keep the incoming
 // direction at that tie rather than let round-off or atan(0, 0) choose it.
 float axisAngle(vec2 axis, float incoming) {
-    if (dot(axis, axis) < 1e-12) return incoming;
+    if (dot(axis, axis) < 1e-8) return incoming;
     return 0.5 * atan(axis.y, axis.x);
 }
 
