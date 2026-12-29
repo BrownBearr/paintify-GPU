@@ -1576,7 +1576,8 @@ void Pipeline::blitToScreen(int x, int y, int w, int h, int fbW, int fbH,
 
     // The painted side shows the output image: the finished, aged painting
     // when a style ran its post chain, the canvas itself otherwise.
-    const GLuint paintedFbo = m_outputIsFinal ? m_finalFbo : m_canvasFbo;
+    const GLuint paintedFbo = m_outputIsWet ? m_wet.outputFbo()
+                            : m_outputIsFinal ? m_finalFbo : m_canvasFbo;
     switch (mode) {
         case ViewMode::Source: blitRegion(m_srcFbo, x, w); break;
         case ViewMode::Split: {

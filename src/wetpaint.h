@@ -86,7 +86,8 @@ public:
     // w x h into output(). `newFrame` advances the wobble counter (video).
     void render(GLuint srcTex, int w, int h, const WetParams& p, bool newFrame);
     // RGBA16F, display-encoded colour, top row first, like the canvas.
-    GLuint output() const { return m_out; }
+    GLuint output() const { return m_out; }       // RGBA8, top row first
+    GLuint outputFbo() const { return m_outFbo; }
     double lastMs() const { return m_timer.ms(); }
     const std::string& lastError() const { return m_err; }
 
@@ -101,6 +102,7 @@ private:
     PaintProgs& progs(int paint);
     void setCommon(const glu::Program& pr, const WetPaintInfo& m, const WetPaintSettings& s) const;
     void prepare(GLuint srcTex);
+    void lightImages(GLuint w0, GLuint w1, GLuint w2) const;
     void lay(Target& t, int paint, const WetPaintSettings& s, float boil, int slot);
 
     int m_w = 0, m_h = 0, m_aw = 0, m_ah = 0;
@@ -109,7 +111,7 @@ private:
     PaintProgs m_paint[kWetPaintCount];
     GLuint m_srcTex = 0;
     GLuint m_t0 = 0, m_t1 = 0, m_t2 = 0, m_flowTex = 0;
-    GLuint m_lit = 0, m_lin = 0, m_out = 0;
+    GLuint m_lit = 0, m_lin = 0, m_out = 0, m_outFbo = 0;
     Target m_layer[2], m_mix;
     GLuint m_indirect = 0, m_vao = 0;
     float m_tick = 0.f;

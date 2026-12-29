@@ -85,7 +85,8 @@ std::string radiiToString(const std::vector<float>& r) {
 }
 
 bool save(const std::string& path, const TuningParams& p, const RenderConfig& cfg,
-          std::string* err, const StyleParams* st, const std::string& styleKey) {
+          std::string* err, const StyleParams* st, const std::string& styleKey,
+          const WetParams* wet) {
     std::ofstream f(path);
     if (!f) {
         if (err) *err = "could not write " + path;
@@ -124,6 +125,24 @@ bool save(const std::string& path, const TuningParams& p, const RenderConfig& cf
         f << '\n';
     }
 
+    // Wet paint: written only when it is the renderer, so a strokes look
+    // stays a strokes look. Every paint's own settings travel with it.
+    if (wet && wet->enabled) {
+        f << "\n# Wet paint\n";
+        f << "wet " << wetPaintInfo(wet->paint).id << "\n";
+        f << "wet-second " << (wet->second >= 0 ? wetPaintInfo(wet->second).id : "none") << "\n";
+        f << "wet-mask " << wet->mask << "\n";
+        f << "wet-cut " << wet->cut << "\n";
+        f << "wet-wobble " << wet->boil << "\n";
+        f << "wet-hold " << wet->hold << "\n";
+        f << "wet-light " << wet->lightX << ' ' << wet->lightY << ' ' << wet->lightZ << "\n";
+        for (int i = 0; i < kWetPaintCount; ++i) {
+            const WetPaintSettings& w = wet->set[size_t(i)];
+            f << "wet-set " << wetPaintInfo(i).id << ' ' << w.size << ' ' << w.detail << ' '
+              << w.flow << ' ' << w.knob << ' ' << w.relief << ' ' << w.wet << ' ' << w.lock << "\n";
+        }
+    }
+
     if (!f) {
         if (err) *err = "write failed on " + path;
         return false;
@@ -132,7 +151,8 @@ bool save(const std::string& path, const TuningParams& p, const RenderConfig& cf
 }
 
 bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
-          std::string* err, StyleParams* st, std::string* styleKey, bool* haveStyle) {
+          std::string* err, StyleParams* st, std::string* styleKey, bool* haveStyle,
+          WetParams* wet) {
     std::ifstream f(path);
     if (!f) {
         if (err) *err = "could not read " + path;
@@ -173,6 +193,32 @@ bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
                 if (haveStyle) *haveStyle = true;
             } else if (st) {
                 ++unknown;   // written by a build with a different style layout
+            }
+            continue;
+        }
+        if (key.rfind("wet", 0) == 0) {
+            if (!wet) continue;
+            if (key == "wet-light") {
+                ls >> wet->lightX >> wet->lightY >> wet->lightZ;
+            } else if (key == "wet-set") {
+                std::string id;
+                WetPaintSettings w;
+                if (ls >> id >> w.size >> w.detail >> w.flow >> w.knob >> w.relief >> w.wet >> w.lock) {
+                    const int i = wetPaintIndex(id);
+                    if (i >= 0) wet->set[size_t(i)] = w;
+                }
+            } else {
+                std::string v;
+                if (!(ls >> v)) continue;
+                if (key == "wet") {
+                    const int i = wetPaintIndex(v);
+                    if (i >= 0) { wet->enabled = 1; wet->paint = i; } else ++unknown;
+                } else if (key == "wet-second") wet->second = wetPaintIndex(v);
+                else if (key == "wet-mask") wet->mask = std::atoi(v.c_str());
+                else if (key == "wet-cut") wet->cut = std::strtof(v.c_str(), nullptr);
+                else if (key == "wet-wobble") wet->boil = std::strtof(v.c_str(), nullptr);
+                else if (key == "wet-hold") wet->hold = std::max(1, std::atoi(v.c_str()));
+                else ++unknown;
             }
             continue;
         }

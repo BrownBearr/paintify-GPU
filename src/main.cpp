@@ -871,11 +871,13 @@ int main(int argc, char** argv) {
     // whole look, so it should replace the preset, but an explicit --threshold
     // on the same command line is clearly meant to win over both.
     StyleParams styleP;
+    WetParams wetP;
     std::string fileStyleKey;
     bool fileStyle = false;
     if (!opt.paramsFile.empty()) {
         std::string perr;
-        if (!paramfile::load(opt.paramsFile, &params, &cfg, &perr, &styleP, &fileStyleKey, &fileStyle)) {
+        if (!paramfile::load(opt.paramsFile, &params, &cfg, &perr, &styleP, &fileStyleKey, &fileStyle,
+                             &wetP)) {
             fprintf(stderr, "%s\n", perr.c_str());
             return 1;
         } else {
@@ -920,7 +922,6 @@ int main(int argc, char** argv) {
     // Radius sets remain independent from the historical brush texture.
     applyStyleFor(params, cfg);
 
-    WetParams wetP;
     if (!opt.wet.empty()) {
         const int idx = wetPaintIndex(opt.wet);
         if (idx < 0) { fprintf(stderr, "unknown paint '%s' (--list-wet)\n", opt.wet.c_str()); return 2; }
@@ -948,7 +949,7 @@ int main(int argc, char** argv) {
     if (!opt.saveParamsFile.empty()) {
         std::string perr;
         if (!paramfile::save(opt.saveParamsFile, params, cfg, &perr, &styleP,
-                             styles::list()[size_t(styleIdx)].key)) {
+                             styles::list()[size_t(styleIdx)].key, &wetP)) {
             fprintf(stderr, "%s\n", perr.c_str());
             return 1;
         } else {
@@ -1339,7 +1340,7 @@ int main(int argc, char** argv) {
         if (p.empty()) return;
         std::string perr;
         gui.statusIsError = !paramfile::save(p, params, cfg, &perr, &styleP,
-                                             styles::list()[size_t(guiStyle)].key);
+                                             styles::list()[size_t(guiStyle)].key, &wetP);
         gui.status = gui.statusIsError ? perr : ("Saved look " + fileName(p));
         if (!gui.statusIsError) { lookName = fileName(p); lookDirty = false; }
     };
@@ -1349,7 +1350,10 @@ int main(int argc, char** argv) {
         TuningParams loadedParams = params;
         RenderConfig loadedCfg = cfg;
         StyleParams loaded = styleP;
-        if (!paramfile::load(p, &loadedParams, &loadedCfg, &perr, &loaded, &key, &withStyle)) {
+        WetParams loadedWet;   // a file without Wet paint opens on strokes
+        loadedWet.set = wetP.set;
+        if (!paramfile::load(p, &loadedParams, &loadedCfg, &perr, &loaded, &key, &withStyle,
+                             &loadedWet)) {
             gui.status = perr;
             gui.statusIsError = true;
             return;
@@ -1366,6 +1370,8 @@ int main(int argc, char** argv) {
         guiStyle = withStyle ? std::max(0, styles::indexOf(key)) : 0;
         customLookActive = withStyle;
         pipe.setStyle(styleP);
+        wetP = loadedWet;
+        pipe.setWet(wetP);
         // Everything the panel mirrors in its own state has to be resynced,
         // or the widgets would keep showing the old look while the renderer
         // used the new one.
@@ -1530,6 +1536,85 @@ int main(int argc, char** argv) {
             lf("Hue##broken", &s.labJitterAB, 0.f, 20.f, "%.1f", &kDefS.labJitterAB,
                "Neighbouring strokes split in hue.");
         };
+
+        // ── Renderer: Paintify's strokes, or Wet paint ──────────────────
+        {
+            static const char* kRenderers[] = {"Strokes", "Wet paint"};
+            int r = wetP.enabled ? 1 : 0;
+            if (ui::Segmented("##renderer", kRenderers, 2, &r)) {
+                wetP.enabled = r;
+                settingsChanged = true;
+            }
+            ui::Tooltip("Strokes: Paintify's brush strokes. Wet paint: physical paint "
+                        "with thickness and one light, colours held to the source.");
+            if (wetP.enabled && !pipe.wetError().empty())
+                ui::Notice(ui::Tone::Danger, "%s", pipe.wetError().c_str());
+        }
+        if (wetP.enabled) {
+            const WetParams old = wetP;
+            if (ui::Section("Paint", true)) {
+                const WetPaintInfo& cur = wetPaintInfo(wetP.paint);
+                if (ui::BeginSelect("Paint##wet", cur.name, 0.f, ui::px(ui::M.pickerMaxH))) {
+                    for (int i = 0; i < kWetPaintCount; ++i)
+                        if (ui::SelectItem(wetPaintInfo(i).name, i == wetP.paint, wetPaintInfo(i).note))
+                            wetP.paint = i;
+                    ui::EndSelect();
+                }
+                ui::Caption("%s", wetPaintInfo(wetP.paint).note);
+                const WetPaintInfo& m = wetPaintInfo(wetP.paint);
+                WetPaintSettings& w = wetP.cur();
+                const WetPaintSettings d = wetDefaults(wetP.paint);
+                const float one = 1.f;
+                sf("Stroke size", &w.size, 0.3f, 2.5f, "%.2f", &one);
+                sf("Fine strokes", &w.detail, 0.f, 1.f, "%.2f", &d.detail,
+                   "Small strokes where the picture has detail.");
+                sf("Follow image", &w.flow, 0.f, 1.f, "%.2f", &one,
+                   "How strongly strokes follow the shapes of the picture.");
+                char knob[64]; snprintf(knob, sizeof(knob), "%s##wetknob", m.knob);
+                sf(knob, &w.knob, 0.f, 1.f, "%.2f", &d.knob);
+                ui::GroupLabel("Surface");
+                sf("Thickness", &w.relief, 0.f, 1.5f, "%.2f", &d.relief);
+                sf("Wet shine", &w.wet, 0.f, 1.f, "%.2f", &d.wet);
+                sf("Hold true colour", &w.lock, 0.f, 1.f, "%.2f", &d.lock,
+                   "Pull every area back to the source's own colour.");
+                if (ui::Button("Reset paint")) { w = d; settingsChanged = true; }
+            }
+            if (ui::Section("Second paint", false)) {
+                const char* none = "None";
+                if (ui::BeginSelect("Paint##wet2", wetP.second < 0 ? none : wetPaintInfo(wetP.second).name,
+                                    0.f, ui::px(ui::M.pickerMaxH))) {
+                    if (ui::SelectItem(none, wetP.second < 0)) wetP.second = -1;
+                    for (int i = 0; i < kWetPaintCount; ++i)
+                        if (i != wetP.paint && ui::SelectItem(wetPaintInfo(i).name, i == wetP.second))
+                            wetP.second = i;
+                    ui::EndSelect();
+                }
+                if (wetP.second >= 0) {
+                    static const char* kMasks[] = {"Shadows", "Cool", "Quiet", "Greyer", "Left"};
+                    if (ui::BeginSelect("Where##wetmask", kMasks[std::clamp(wetP.mask, 0, 4)])) {
+                        for (int i = 0; i < 5; ++i)
+                            if (ui::SelectItem(kMasks[i], i == wetP.mask)) wetP.mask = i;
+                        ui::EndSelect();
+                    }
+                    const float cutD = .45f;
+                    sf("How much", &wetP.cut, 0.f, 1.f, "%.2f", &cutD);
+                }
+            }
+            if (ui::Section("Light & motion", false)) {
+                const float lx = -.2f, ly = 1.25f, lz = .5f, bo = .25f;
+                sf("Light across", &wetP.lightX, -1.f, 2.f, "%.2f", &lx);
+                sf("Light down", &wetP.lightY, -1.f, 2.f, "%.2f", &ly);
+                sf("Light height", &wetP.lightZ, .1f, 2.f, "%.2f", &lz);
+                sf("Hand wobble", &wetP.boil, 0.f, 1.f, "%.2f", &bo,
+                   "Video: how much the strokes move between repaints.");
+                const int hd = 1;
+                si("Repaint every", &wetP.hold, 1, 4, &hd, "Video: 2 paints on twos.", "frames");
+            }
+            if (std::memcmp(&old, &wetP, sizeof(wetP)) != 0) settingsChanged = true;
+            pipe.setWet(wetP);
+            return;
+        }
+        pipe.setWet(wetP);
 
         // ── A. Brush ────────────────────────────────────────────────
         if (ui::Section("Brush", true, true)) {

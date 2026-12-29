@@ -15,7 +15,7 @@ if not exist "%PAINTIFY_BUILD_DIR%\vcpkg_installed\x64-windows\include\glad\glad
 )
 if not exist "audit\direction-deep" mkdir "audit\direction-deep"
 if not exist "%PAINTIFY_BUILD_DIR%\direction-render-audit" mkdir "%PAINTIFY_BUILD_DIR%\direction-render-audit"
-cl /nologo /EHsc /std:c++17 /MD /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DSBR_ROOT_DIR=\".\" /Isrc /I"%PAINTIFY_BUILD_DIR%\vcpkg_installed\x64-windows\include" tools\direction_render_audit.cpp src\pipeline.cpp src\gl_util.cpp src\brush_atlas.cpp src\paramfile.cpp /Fo"%PAINTIFY_BUILD_DIR%\direction-render-audit\\" /Fe"%PAINTIFY_BUILD_DIR%\direction-render-audit\direction_render_audit.exe" /link /LIBPATH:"%PAINTIFY_BUILD_DIR%\vcpkg_installed\x64-windows\lib" glad.lib glfw3dll.lib user32.lib gdi32.lib shell32.lib
+cl /nologo /EHsc /std:c++17 /MD /O2 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DSBR_ROOT_DIR=\".\" /Isrc /I"%PAINTIFY_BUILD_DIR%\vcpkg_installed\x64-windows\include" tools\direction_render_audit.cpp src\pipeline.cpp src\wetpaint.cpp src\gl_util.cpp src\brush_atlas.cpp src\paramfile.cpp /Fo"%PAINTIFY_BUILD_DIR%\direction-render-audit\\" /Fe"%PAINTIFY_BUILD_DIR%\direction-render-audit\direction_render_audit.exe" /link /LIBPATH:"%PAINTIFY_BUILD_DIR%\vcpkg_installed\x64-windows\lib" glad.lib glfw3dll.lib user32.lib gdi32.lib shell32.lib
 if errorlevel 1 exit /b 2
 set "PATH=%CD%\%PAINTIFY_BUILD_DIR%;%PATH%"
 "%PAINTIFY_BUILD_DIR%\direction-render-audit\direction_render_audit.exe"

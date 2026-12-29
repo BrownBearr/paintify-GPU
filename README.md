@@ -45,6 +45,10 @@ Choose from more than twenty brushes inspired by the history of painting: Van Go
   <img src="docs/media/brushes-cat.jpg" width="820" alt="The same photo of a cat painted with four different brushes">
 </p>
 
+## Or paint it wet
+
+Switch the renderer to **Wet paint** for twelve physical paints: impasto, swirling oil, palette knife, dry brush, wet into wet, gouache, divided dabs, egg tempera, paint on glass, ink wash, flung enamel and cracked glaze. Every mark has thickness and catches one light, and the colours stay your image's. See [Wet paint](docs/wet_paint.md).
+
 ## How it works
 
 1. **Download** Paintify for Mac or Windows and open it.

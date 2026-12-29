@@ -20,6 +20,7 @@ layout(binding = 7) uniform sampler2D s7;
 layout(rgba16f, binding = 0) uniform writeonly image2D w0;
 layout(rgba16f, binding = 1) uniform writeonly image2D w1;
 layout(rgba8,   binding = 2) uniform writeonly image2D w2;
+layout(rgba8,   binding = 3) uniform writeonly image2D wOut;   // pass 2: the picture, top row first
 
 uniform int uPass;
 uniform int uMask;     // second paint goes into: 0 shadows, 1 cool, 2 quiet, 3 greyer, 4 left side
@@ -91,5 +92,5 @@ void main() {
     c *= mix(vec3(1), clamp(b / a, .45, 2.6), uLock);
     c = mix(c, 1. - exp(-c * 1.35), smoothstep(.72, 1.5, max(c.r, max(c.g, c.b))));
     c = pow(max(c, 0.), vec3(1. / 2.2));
-    imageStore(w0, q, vec4(clamp(c + (hp(p).x - .5) / 255., 0., 1.), 1));
+    imageStore(wOut, q, vec4(clamp(c + (hp(p).x - .5) / 255., 0., 1.), 1));
 }

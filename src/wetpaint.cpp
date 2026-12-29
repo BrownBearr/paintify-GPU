@@ -106,6 +106,8 @@ void WetPaint::freeTargets() {
     glDeleteTextures(7, texs);
     m_t0 = m_t1 = m_t2 = m_flowTex = m_lit = m_lin = m_out = 0;
     freeTarget(m_layer[0]); freeTarget(m_layer[1]); freeTarget(m_mix);
+    if (m_outFbo) glDeleteFramebuffers(1, &m_outFbo);
+    m_outFbo = 0;
 }
 
 void WetPaint::shutdown() {
@@ -182,7 +184,9 @@ void WetPaint::resize(int w, int h) {
     m_flowTex = glu::createTexture2D(m_aw, m_ah, GL_RGBA16F);
     m_lit = glu::createTexture2D(w, h, GL_RGBA16F, /*mips=*/true);
     m_lin = glu::createTexture2D(w, h, GL_RGBA16F, /*mips=*/true);
-    m_out = glu::createTexture2D(w, h, GL_RGBA16F);
+    m_out = glu::createTexture2D(w, h, GL_RGBA8);
+    glCreateFramebuffers(1, &m_outFbo);
+    glNamedFramebufferTexture(m_outFbo, GL_COLOR_ATTACHMENT0, m_out, 0);
     m_layer[0] = makeTarget();
     m_layer[1] = makeTarget();
     m_mix = makeTarget();
@@ -304,6 +308,13 @@ void WetPaint::lay(Target& t, int paint, const WetPaintSettings& s, float boil, 
     if (m.top) field(pp.top);   // a coat over the strokes
 }
 
+void WetPaint::lightImages(GLuint w0, GLuint w1, GLuint w2) const {
+    glBindImageTexture(0, w0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    glBindImageTexture(1, w1, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    glBindImageTexture(2, w2, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+    glBindImageTexture(3, m_out, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+}
+
 void WetPaint::render(GLuint srcTex, int w, int h, const WetParams& p, bool newFrame) {
     if (w <= 0 || h <= 0 || !m_prep.id) return;
     m_timer.begin();
@@ -330,9 +341,7 @@ void WetPaint::render(GLuint srcTex, int w, int h, const WetParams& p, bool newF
             glBindTextureUnit(UNIT_X + i, m_layer[0].tex[i]);
             glBindTextureUnit(UNIT_X + 3 + i, m_layer[1].tex[i]);
         }
-        glBindImageTexture(0, m_mix.tex[0], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-        glBindImageTexture(1, m_mix.tex[1], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-        glBindImageTexture(2, m_mix.tex[2], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA8);
+        lightImages(m_mix.tex[0], m_mix.tex[1], m_mix.tex[2]);
         glDispatchCompute(groups(m_w), groups(m_h), 1);
         glMemoryBarrier(GL_ALL_BARRIER_BITS);
         g = &m_mix;
@@ -349,7 +358,7 @@ void WetPaint::render(GLuint srcTex, int w, int h, const WetParams& p, bool newF
     glUniform1f(m_light.uniform("uWet"), sa.wet);
     glUniform1f(m_light.uniform("uBack"), b >= 0 ? 0.f : kPaints[a].backLight);
     for (int i = 0; i < 3; ++i) glBindTextureUnit(UNIT_X + i, g->tex[i]);
-    glBindImageTexture(0, m_lit, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    lightImages(m_lit, m_mix.tex[1], m_mix.tex[2]);
     glDispatchCompute(groups(m_w), groups(m_h), 1);
     glMemoryBarrier(GL_ALL_BARRIER_BITS);
     glGenerateTextureMipmap(m_lit);
@@ -359,7 +368,7 @@ void WetPaint::render(GLuint srcTex, int w, int h, const WetParams& p, bool newF
     glUniform1f(m_light.uniform("uLock"), sa.lock);
     glBindTextureUnit(UNIT_X, m_lit);
     glBindTextureUnit(UNIT_X + 1, m_lin);
-    glBindImageTexture(0, m_out, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    lightImages(m_mix.tex[0], m_mix.tex[1], m_mix.tex[2]);
     glDispatchCompute(groups(m_w), groups(m_h), 1);
     glMemoryBarrier(GL_ALL_BARRIER_BITS);
     m_timer.end();

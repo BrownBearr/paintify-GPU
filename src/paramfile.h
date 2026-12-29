@@ -1,6 +1,7 @@
 #pragma once
 #include "params.h"
 #include "style.h"
+#include "wetpaint.h"
 
 #include <string>
 #include <vector>
@@ -27,7 +28,7 @@ std::string radiiToString(const std::vector<float>& r);
 // exactly in a --video or live render.
 bool save(const std::string& path, const TuningParams& p, const RenderConfig& cfg,
           std::string* err, const StyleParams* st = nullptr,
-          const std::string& styleKey = std::string());
+          const std::string& styleKey = std::string(), const WetParams* wet = nullptr);
 
 // Values absent from the file keep whatever the caller already had, so a file
 // is a patch rather than a full reset. Unknown keys are counted and reported
@@ -36,6 +37,6 @@ bool save(const std::string& path, const TuningParams& p, const RenderConfig& cf
 // carried a style block (then `*st` holds it).
 bool load(const std::string& path, TuningParams* p, RenderConfig* cfg,
           std::string* err, StyleParams* st = nullptr, std::string* styleKey = nullptr,
-          bool* haveStyle = nullptr);
+          bool* haveStyle = nullptr, WetParams* wet = nullptr);
 
 } // namespace paramfile
