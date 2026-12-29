@@ -56,6 +56,8 @@ typedef uint64_t GLuint64;
 #define GL_DRAW_FRAMEBUFFER 0x8CA9
 #define GL_COLOR_ATTACHMENT0 0x8CE0
 #define GL_COLOR_ATTACHMENT1 0x8CE1
+#define GL_COLOR_ATTACHMENT2 0x8CE2
+#define GL_COLOR_ATTACHMENT3 0x8CE3
 
 // buffer usage (accepted, ignored)
 #define GL_STATIC_DRAW 0x88E4

@@ -1,0 +1,95 @@
+#version 460 core
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// Wet paint, after the strokes (prototype: mix, light, show).
+//   pass 0: two paints in one picture, joined where the source says so
+//   pass 1: one light for every paint: soft shadows from the relief, crevice
+//           darkening, gloss with a studio reflection, bristle sheen, and
+//           optional light from behind
+//   pass 2: hold true colour (compare blurry painting and source, correct
+//           the difference), tone, gamma, and write Paintify's output image
+//           top row first
+#include "wet_common.glsl"
+
+layout(binding = 2) uniform sampler2D s2;
+layout(binding = 3) uniform sampler2D s3;
+layout(binding = 4) uniform sampler2D s4;
+layout(binding = 5) uniform sampler2D s5;
+layout(binding = 6) uniform sampler2D s6;
+layout(binding = 7) uniform sampler2D s7;
+layout(rgba16f, binding = 0) uniform writeonly image2D w0;
+layout(rgba16f, binding = 1) uniform writeonly image2D w1;
+layout(rgba8,   binding = 2) uniform writeonly image2D w2;
+
+uniform int uPass;
+uniform int uMask;     // second paint goes into: 0 shadows, 1 cool, 2 quiet, 3 greyer, 4 left side
+uniform float uCut;
+uniform vec3 uL;       // light position, px (z: height above the canvas)
+uniform float uRel, uWet, uBack, uLock;
+
+float H(vec2 p) { return textureLod(s3, p / uR, 0.).x * uRel; }
+float room(vec3 d) { float a = smoothstep(.4, .15, abs(d.x + .45)) * smoothstep(.5, .2, abs(d.y - .45)); return a + smoothstep(-.4, 1., d.y) * .1; }
+
+vec3 lo(sampler2D t, vec2 u) {
+    float L = log2(max(uR.x, uR.y) / 42.); vec2 k = exp2(L) / uR * .5; vec3 c = vec3(0);
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++)
+        c += textureLod(t, u + vec2(i, j) * k, L).rgb * (i == 0 ? 2. : 1.) * (j == 0 ? 2. : 1.);
+    return c / 16.;
+}
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= uSize.x || q.y >= uSize.y) return;
+
+    if (uPass == 0) {
+        vec2 p = vec2(q) + .5; vec3 c = src(p, 10.); float m = lum(c);
+        if (uMask == 1) m = (c.r - c.b) * 1.2 + .5;
+        if (uMask == 2) m = detail(p);
+        if (uMask == 3) m = (max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b))) * 1.3;
+        if (uMask == 4) m = p.x / uR.x;
+        bool A = m + (vn(p * .03) - .5) * .14 > uCut;
+        imageStore(w0, q, A ? texelFetch(s2, q, 0) : texelFetch(s5, q, 0));
+        imageStore(w1, q, A ? texelFetch(s3, q, 0) : texelFetch(s6, q, 0));
+        imageStore(w2, q, A ? texelFetch(s4, q, 0) : texelFetch(s7, q, 0));
+        return;
+    }
+
+    if (uPass == 1) {
+        vec2 p = vec2(q) + .5;
+        vec4 A = texelFetch(s2, q, 0), B = texelFetch(s3, q, 0), C = texelFetch(s4, q, 0);
+        float h = B.x * uRel;
+        vec2 d = vec2(H(p + vec2(1, 0)) - H(p - vec2(1, 0)), H(p + vec2(0, 1)) - H(p - vec2(0, 1))) * .5; d /= 1. + length(d) * .35;
+        vec3 N = normalize(vec3(-d, 1)), V = vec3(0, 0, 1), Lv = uL - vec3(p, 0), L = normalize(Lv);
+        float jit = fract(52.9829 * fract(dot(p, vec2(.06711, .00584)))), sh = 0.;
+        vec2 dir = normalize(L.xy + 1e-5); float tn = L.z / max(length(L.xy), .02);
+        for (int i = 0; i < 12; i++) { float t = (float(i) + .4 + jit * .9) * (1. + float(i) * .14) * uS; sh = max(sh, (H(p + dir * t) - h - t * tn) / (1.4 * uS + t * .22)); }
+        sh = 1. - clamp(sh, 0., 1.) * .72;
+        float ao = 0.;
+        for (int i = 0; i < 10; i++) { float a = (float(i) + jit) * 2.4, t = (1.5 + float(i) * 1.5) * uS; ao += clamp((H(p + vec2(cos(a), sin(a)) * t) - h) / t, 0., 1.4); }
+        ao = 1. / (1. + ao * .13);
+        vec3 al = pow(clamp(A.rgb, 0., 1.), vec3(2.2)); float gl = C.x * uWet, ss = C.y;
+        vec3 key = vec3(1.05, 1., .94), amb = vec3(.94, .98, 1.06);
+        float nl = max((dot(N, L) + ss * .4) / (1. + ss * .4), 0.) / max(L.z, .3);
+        vec3 c = al * (key * nl * mix(sh, 1., ss * .4) * .68 + amb * ao * .36);
+        vec3 Hv = normalize(L + V); float nh = max(dot(N, Hv), 0.), pw = mix(8., 260., gl * gl); float sp = pow(nh, pw) * (pw + 8.) * .0085 * gl;
+        vec2 tt = B.yz / (length(B.yz) + 1e-4); vec3 T = normalize(vec3(tt, dot(tt, d))); float th = dot(T, Hv);
+        sp = mix(sp, pow(max(1. - th * th, 0.), 40.) * .16 * gl * nh, C.z);
+        c += sp * sh * key + room(reflect(-V, N)) * gl * gl * .13 * (.3 + .7 * sh);
+        if (uBack > 0.) {   // light from behind, through the paint
+            float thick = max(h, 0.) / (uS * 3.2);
+            vec3 tr = pow(al, vec3(.55 + .55 * thick)) * exp(-thick * .55) * 1.5;
+            c = mix(c, tr + sp * sh * .5, uBack);
+        }
+        imageStore(w0, q, vec4(max(c, 0.), 1));
+        return;
+    }
+
+    // pass 2: output texel q is top row first; the engine is y-up inside.
+    vec2 p = vec2(q.x + .5, uR.y - (q.y + .5)), u = p / uR;
+    vec3 c = textureLod(s2, u, 0.).rgb;
+    vec3 a = lo(s2, u) + .004, b = lo(s3, u) + .004;
+    c *= mix(vec3(1), clamp(b / a, .45, 2.6), uLock);
+    c = mix(c, 1. - exp(-c * 1.35), smoothstep(.72, 1.5, max(c.r, max(c.g, c.b))));
+    c = pow(max(c, 0.), vec3(1. / 2.2));
+    imageStore(w0, q, vec4(clamp(c + (hp(p).x - .5) / 255., 0., 1.), 1));
+}

@@ -25,6 +25,9 @@ struct Program {
     std::vector<std::string> paths;   // compute: 1 path; raster: vert, frag
     std::vector<int64_t> mtimes;
     std::string lastError;
+    // Extra #define lines spliced in after #version, for programs built in
+    // several variants from one source (Wet paint's per-paint recipes).
+    std::string defines;
 
     bool loadCompute(const std::string& comp);
     bool loadRaster(const std::string& vert, const std::string& frag);

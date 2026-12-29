@@ -42,6 +42,7 @@ set(PAINTIFY_SOURCES
     src/ui_theme.cpp
     src/ui_widgets.cpp
     src/app_resources.cpp
+    src/wetpaint.cpp
 )
 if(APPLE)
     set(PAINTIFY_MAC_SOURCES

@@ -169,6 +169,13 @@ bool Program::build() {
             for (size_t k = 0; k < stages.size(); ++k) glDeleteShader(stages[k]);
             return false;
         }
+        if (!defines.empty()) {
+            // After the #version line, then renumber so errors still point
+            // at the real source line.
+            const size_t eol = src.find('\n');
+            if (eol != std::string::npos)
+                src.insert(eol + 1, defines + (defines.back() == '\n' ? "" : "\n") + "#line 2\n");
+        }
         GLuint s = compile(type, src, &lastError);
         if (!s) {
             lastError = paths[i] + ":\n" + lastError;

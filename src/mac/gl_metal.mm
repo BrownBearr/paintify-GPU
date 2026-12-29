@@ -168,8 +168,11 @@ struct Buffer {
     bool uniform = false;
 };
 
+// Colour attachments per framebuffer. Wet paint's relief targets need three.
+constexpr int kMaxColor = 4;
+
 struct Framebuffer {
-    GLuint color[2] = {0, 0};
+    GLuint color[kMaxColor] = {0, 0, 0, 0};
 };
 
 struct Shader {
@@ -250,7 +253,8 @@ struct Context {
     GLint viewport[4] = {0, 0, 0, 0};
     GLint scissor[4] = {0, 0, 0, 0};
     bool scissorOn = false, blendOn = false;
-    GLenum blendSrc[2] = {GL_ONE, GL_ONE}, blendDst[2] = {GL_ZERO, GL_ZERO};
+    GLenum blendSrc[kMaxColor] = {GL_ONE, GL_ONE, GL_ONE, GL_ONE},
+           blendDst[kMaxColor] = {GL_ZERO, GL_ZERO, GL_ZERO, GL_ZERO};
     float clearColor[4] = {0.f, 0.f, 0.f, 0.f};
     GLuint activeElapsed = 0;
 
@@ -638,7 +642,7 @@ MTLBlendFactor blendFactor(GLenum f) {
 
 id<MTLRenderPipelineState> renderPipeline(Program& p, const Framebuffer& fb) {
     uint64_t key = g->blendOn ? 1u : 0u;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kMaxColor; ++i) {
         key = key * 4099u + g->blendSrc[i];
         key = key * 4099u + g->blendDst[i];
         const Texture* t = g->textures.get(fb.color[i]);
@@ -650,7 +654,7 @@ id<MTLRenderPipelineState> renderPipeline(Program& p, const Framebuffer& fb) {
     MTLRenderPipelineDescriptor* d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = p.vs;
     d.fragmentFunction = p.fs;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kMaxColor; ++i) {
         const Texture* t = g->textures.get(fb.color[i]);
         if (!t) continue;
         MTLRenderPipelineColorAttachmentDescriptor* a = d.colorAttachments[i];
@@ -673,7 +677,7 @@ id<MTLRenderCommandEncoder> renderEnc(GLuint fboId) {
     Framebuffer* fb = g->fbos.get(fboId);
     if (!fb) return nil;
     MTLRenderPassDescriptor* d = [MTLRenderPassDescriptor renderPassDescriptor];
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < kMaxColor; ++i) {
         Texture* t = g->textures.get(fb->color[i]);
         if (!t) continue;
         d.colorAttachments[i].texture = t->tex;
@@ -869,7 +873,7 @@ void glFinish() {
 void glMemoryBarrier(GLbitfield) {}
 void glTextureBarrier() {}
 void glBlendFunci(GLuint b, GLenum src, GLenum dst) {
-    if (b < 2) { g->blendSrc[b] = src; g->blendDst[b] = dst; }
+    if (b < GLuint(kMaxColor)) { g->blendSrc[b] = src; g->blendDst[b] = dst; }
 }
 
 // ── textures ────────────────────────────────────────────────────────────────
@@ -1120,7 +1124,7 @@ void glBindFramebuffer(GLenum, GLuint fbo) { g->drawFbo = fbo; }
 void glNamedFramebufferTexture(GLuint fbo, GLenum attachment, GLuint t, GLint) {
     Framebuffer* f = g->fbos.get(fbo);
     const int i = int(attachment - GL_COLOR_ATTACHMENT0);
-    if (f && i >= 0 && i < 2) f->color[i] = t;
+    if (f && i >= 0 && i < kMaxColor) f->color[i] = t;
 }
 void glNamedFramebufferDrawBuffers(GLuint, GLsizei, const GLenum*) {}
 

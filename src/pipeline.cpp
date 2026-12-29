@@ -96,10 +96,17 @@ bool Pipeline::init() {
     m_tRef.init(); m_tError.init(); m_tSeeds.init();
     m_tTrace.init(); m_tRaster.init(); m_tImpasto.init(); m_tRelax.init();
     m_tEtf.init(); m_tFlow.init(); m_tStyle.init();
+
+    // Wet paint is optional: a shader problem there must not take the stroke
+    // renderer down with it.
+    std::string wetErr;
+    m_wetReady = m_wet.init(&wetErr);
+    if (!m_wetReady) fprintf(stderr, "Wet paint unavailable:\n%s\n", wetErr.c_str());
     return true;
 }
 
 void Pipeline::shutdown() {
+    m_wet.shutdown();
     GLuint bufs[] = {m_cellBuf, m_seedBuf, m_vertexBuf, m_headerBuf,
                      m_counterBuf, m_indirectBuf, m_statsBuf, m_paramsUbo,
                      m_poolVertexBuf, m_poolHeaderBuf, m_poolCounterBuf,
@@ -166,6 +173,13 @@ bool Pipeline::reloadShaders(std::string* err) {
     m_post = postP; m_flat = flatP;
     m_toothKey[0] = -1.f;   // a reloaded support.comp must be allowed to rebuild
     m_keyValid = false;     // new shaders: repaint even if no parameter moved
+    if (m_wetReady) {
+        std::string wetErr;
+        if (!m_wet.reloadShaders(&wetErr)) {
+            if (err) *err = wetErr;
+            return false;
+        }
+    }
     return true;
 }
 
@@ -1103,6 +1117,9 @@ bool Pipeline::renderIfChanged(const TuningParams& base, const RenderConfig& cfg
     key = fnv(key, ints, sizeof(ints));
     const float flts[] = {cfg.bristleDensity, cfg.freshPaint};
     key = fnv(key, flts, sizeof(flts));
+    if (m_wetParams.enabled) key = fnv(key, &m_wetParams, sizeof(m_wetParams));
+    const int wetFlag = wetOn() ? 1 : 0;
+    key = fnv(key, &wetFlag, sizeof(wetFlag));
     key = fnv(key, cfg.layerSpecs.data(), cfg.layerSpecs.size() * sizeof(LayerSpec));
 
     if (!temporal && m_keyValid && key == m_lastKey) {
@@ -1131,6 +1148,25 @@ void Pipeline::renderImpl(const TuningParams& base, const RenderConfig& cfg, boo
     m_settledMs = -1.0;
     if (!m_tsQ[0]) glGenQueries(2, m_tsQ);
     glQueryCounter(m_tsQ[0], GL_TIMESTAMP);
+
+    if (wetOn()) {
+        // On video, repaint every `hold`-th frame and keep the picture in
+        // between: paint animated on twos reads as painted, not filtered.
+        const int hold = std::max(1, m_wetParams.hold);
+        const bool repaint = !temporal || !m_outputIsWet || (m_wetFrame % uint64_t(hold)) == 0;
+        if (temporal) ++m_wetFrame; else m_wetFrame = 0;
+        if (repaint) m_wet.render(m_srcTex, m_w, m_h, m_wetParams, temporal);
+        m_outputIsWet = true;
+        m_outputIsFinal = false;
+        m_ms = StageTimes{};
+        m_ms.style = m_wet.lastMs();
+        m_layers.clear();
+        m_lastStrokes = m_lastDrawn = m_lastPoints = 0;
+        m_havePrev = false;   // the stroke renderer's temporal state is stale now
+        glQueryCounter(m_tsQ[1], GL_TIMESTAMP);
+        return;
+    }
+    m_outputIsWet = false;
 
     // paintify(): drop radii below 1 and paint coarse to fine.
     std::vector<float> radii = cfg.radii;

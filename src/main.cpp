@@ -109,6 +109,12 @@ struct Options {
     bool listStyles = false;
     std::string dumpStamps;     // write the stamp brush images as one PNG sheet
     bool play = false;              // interactive: start playing a --in video
+    // Wet paint (src/wetpaint.h). Empty = the stroke renderer.
+    std::string wet, wetSecond;
+    int wetMask = -1, wetHold = 0;
+    float wetSize = NAN, wetDetail = NAN, wetFlow = NAN, wetKnob = NAN;
+    float wetRelief = NAN, wetShine = NAN, wetLock = NAN, wetCut = NAN, wetWobble = NAN;
+    bool listWet = false;
 };
 
 void usage() {
@@ -120,6 +126,18 @@ void usage() {
         "  --style-scale <f>       procedural brush width multiplier; default 1\n"
 
         "  --list-styles           list the brush textures and exit\n"
+        "\n Wet paint: physical paint with relief and one light, source colours kept\n"
+        "  --wet <paint>           paint with Wet paint instead of strokes\n"
+        "  --list-wet              list the twelve paints and exit\n"
+        "  --wet-size / --wet-detail / --wet-follow / --wet-knob <f>\n"
+        "                          stroke size, fine strokes, follow image (0..1)\n"
+        "                          and the paint's own knob\n"
+        "  --wet-thickness / --wet-shine / --wet-hold-colour <f>   surface\n"
+        "  --wet-second <paint>    also use a second paint, placed by --wet-mask\n"
+        "                          0 shadows | 1 cool | 2 quiet | 3 greyer | 4 left\n"
+        "  --wet-cut <0..1>        how much of the picture the second paint takes\n"
+        "  --wet-wobble <0..1>     hand wobble between video frames\n"
+        "  --wet-hold <n>          video: repaint every n-th frame (2 = on twos)\n\n"
         "  --play                  with --in <video>: paint it in realtime in the\n"
         "                          window (also the Play button)\n"
         "  --in <path>            source image (omitted: synthetic subject)\n"
@@ -246,6 +264,20 @@ Options parseArgs(int argc, char** argv) {
         else if (a == "--list-styles")     o.listStyles = true;
         else if (a == "--dump-stamps")     o.dumpStamps = next(i);
         else if (a == "--play")            o.play = true;
+        else if (a == "--wet")             o.wet = next(i);
+        else if (a == "--list-wet")        o.listWet = true;
+        else if (a == "--wet-second")      o.wetSecond = next(i);
+        else if (a == "--wet-mask")        o.wetMask = atoi(next(i));
+        else if (a == "--wet-cut")         o.wetCut = std::strtof(next(i), nullptr);
+        else if (a == "--wet-size")        o.wetSize = std::strtof(next(i), nullptr);
+        else if (a == "--wet-detail")      o.wetDetail = std::strtof(next(i), nullptr);
+        else if (a == "--wet-follow")      o.wetFlow = std::strtof(next(i), nullptr);
+        else if (a == "--wet-knob")        o.wetKnob = std::strtof(next(i), nullptr);
+        else if (a == "--wet-thickness")   o.wetRelief = std::strtof(next(i), nullptr);
+        else if (a == "--wet-shine")       o.wetShine = std::strtof(next(i), nullptr);
+        else if (a == "--wet-hold-colour") o.wetLock = std::strtof(next(i), nullptr);
+        else if (a == "--wet-wobble")      o.wetWobble = std::strtof(next(i), nullptr);
+        else if (a == "--wet-hold")        o.wetHold = atoi(next(i));
         else if (a == "--frames")        { o.framesDir = next(i); o.headless = true; }
         else if (a == "--video")         { o.videoIn = next(i); o.headless = true; }
         else if (a == "--batch")         { o.batchDir = next(i); o.headless = true; }
@@ -760,6 +792,13 @@ int main(int argc, char** argv) {
         printf("%d stamps (%d loaded) -> %s\n", a.layers, a.loaded, opt.dumpStamps.c_str());
         return 0;
     }
+    if (opt.listWet) {
+        for (int i = 0; i < kWetPaintCount; ++i) {
+            const WetPaintInfo& m = wetPaintInfo(i);
+            printf("%-9s %-16s %s\n", m.id, m.name, m.note);
+        }
+        return 0;
+    }
     if (opt.listStyles) {
         for (const styles::Info& s : styles::list())
             printf("%-14s %-24s %-24s %s\n", s.key, s.name, s.era, s.years);
@@ -880,6 +919,31 @@ int main(int argc, char** argv) {
     };
     // Radius sets remain independent from the historical brush texture.
     applyStyleFor(params, cfg);
+
+    WetParams wetP;
+    if (!opt.wet.empty()) {
+        const int idx = wetPaintIndex(opt.wet);
+        if (idx < 0) { fprintf(stderr, "unknown paint '%s' (--list-wet)\n", opt.wet.c_str()); return 2; }
+        wetP.enabled = 1;
+        wetP.paint = idx;
+        if (!opt.wetSecond.empty()) {
+            wetP.second = wetPaintIndex(opt.wetSecond);
+            if (wetP.second < 0) { fprintf(stderr, "unknown paint '%s'\n", opt.wetSecond.c_str()); return 2; }
+        }
+        if (opt.wetMask >= 0) wetP.mask = opt.wetMask;
+        if (opt.wetHold > 0) wetP.hold = opt.wetHold;
+        if (!std::isnan(opt.wetCut)) wetP.cut = opt.wetCut;
+        if (!std::isnan(opt.wetWobble)) wetP.boil = opt.wetWobble;
+        WetPaintSettings& ws = wetP.cur();
+        if (!std::isnan(opt.wetSize)) ws.size = opt.wetSize;
+        if (!std::isnan(opt.wetDetail)) ws.detail = opt.wetDetail;
+        if (!std::isnan(opt.wetFlow)) ws.flow = opt.wetFlow;
+        if (!std::isnan(opt.wetKnob)) ws.knob = opt.wetKnob;
+        if (!std::isnan(opt.wetRelief)) ws.relief = opt.wetRelief;
+        if (!std::isnan(opt.wetShine)) ws.wet = opt.wetShine;
+        if (!std::isnan(opt.wetLock)) ws.lock = opt.wetLock;
+    }
+    pipe.setWet(wetP);
 
     if (!opt.saveParamsFile.empty()) {
         std::string perr;

@@ -1,0 +1,46 @@
+#version 460 core
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// Wet paint, reading the form (prototype: tensor, blur, flow, linear).
+//   pass 0: structure tensor of the source at analysis size (480 px long side)
+//   pass 1: one 17-tap Gaussian direction (uD) over tA
+//   pass 2: flow = fine tensor + 0.7 * wide tensor + a little noise, plus
+//           coherence and the detail value small strokes are gated by
+//   pass 3: the source in linear light at full size, for colour hold
+#include "wet_common.glsl"
+
+layout(binding = 2) uniform sampler2D tA;
+layout(binding = 3) uniform sampler2D tB;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOut;
+uniform int uPass;
+uniform vec3 uD;     // blur step in texels (x, y)
+
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy), n = imageSize(uOut);
+    if (g.x >= n.x || g.y >= n.y) return;
+    vec2 fc = vec2(g) + 0.5;
+    vec4 o = vec4(0);
+    if (uPass == 0) {
+        vec2 p = fc * uU; float w = uU;
+        vec3 a = src(p + vec2(-w, -w), w), b = src(p + vec2(0, -w), w), c = src(p + vec2(w, -w), w), d = src(p + vec2(-w, 0), w),
+             e = src(p + vec2(w, 0), w), f = src(p + vec2(-w, w), w), gg = src(p + vec2(0, w), w), h = src(p + vec2(w, w), w);
+        vec3 x = (c + 2. * e + h - a - 2. * d - f) * .25, y = (f + 2. * gg + h - a - 2. * b - c) * .25;
+        // Gradient axis in doubled-angle form, turned a quarter so it is the
+        // stroke axis (along the edge), weighted by edge strength.
+        float E = dot(x, x), G = dot(y, y), F = dot(x, y), m = sqrt(E + G);
+        o = vec4(-(E - G), -2. * F, E + G, E + G) / (m + 1e-4);
+    } else if (uPass == 1) {
+        vec2 s = vec2(textureSize(tA, 0)); float nw = 0.;
+        for (int i = -8; i <= 8; i++) { float wt = exp(-float(i * i) / 28.); o += wt * textureLod(tA, (fc + uD.xy * float(i)) / s, 0.); nw += wt; }
+        o /= nw;
+    } else if (uPass == 2) {
+        vec2 uv = fc / vec2(n);
+        vec4 f = textureLod(tA, uv, 0.), c = textureLod(tB, uv, 0.); vec2 q = uv * uR / max(uR.x, uR.y);
+        float nz = (vn(q * 2.5 + 3.) + .5 * vn(q * 5.)) * 5.;
+        vec2 v = f.xy + c.xy * .7 + vec2(cos(nz), sin(nz)) * .018;
+        o = vec4(v / (length(v) + 1e-5), length(f.xy) / (f.z + 1e-4), smoothstep(.02, .26, f.z * .7 + c.z * .3));
+    } else {
+        o = vec4(pow(src(fc, 1.), vec3(2.2)), 1);
+    }
+    imageStore(uOut, g, o);
+}

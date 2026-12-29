@@ -2,6 +2,7 @@
 #include "gl_util.h"
 #include "params.h"
 #include "style.h"
+#include "wetpaint.h"
 
 #include <string>
 #include <utility>
@@ -56,6 +57,14 @@ public:
     // default) is the classic rendering pipeline.
     void setStyle(const StyleParams& s) { m_style = s; }
     const StyleParams& style() const { return m_style; }
+
+    // Wet paint. `enabled` switches the whole frame from the stroke renderer
+    // to the paint engine (src/wetpaint.h); everything downstream -- preview,
+    // export, video, batch -- reads outputTexture() and works unchanged.
+    void setWet(const WetParams& w) { m_wetParams = w; }
+    const WetParams& wet() const { return m_wetParams; }
+    bool wetOn() const { return m_wetParams.enabled != 0 && m_wetReady; }
+    const std::string& wetError() const { return m_wet.lastError(); }
 
     // (Re)generates the brush tiles for a set of radii. Called whenever the
     // radii or bristle density change; costs well under a millisecond.
@@ -147,7 +156,9 @@ public:
     GLuint canvasTexture() const { return m_canvasTex; }
     // What to show / save / send: the finished image when a style's finish and
     // post chain ran, otherwise the canvas itself (the original behaviour).
-    GLuint outputTexture() const { return m_outputIsFinal ? m_finalTex : m_canvasTex; }
+    GLuint outputTexture() const {
+        return m_outputIsWet ? m_wet.output() : m_outputIsFinal ? m_finalTex : m_canvasTex;
+    }
 
     // --- telemetry ---
     // Stages 2-5 run once per (layer, chunk), so each figure is the whole
@@ -228,6 +239,11 @@ private:
     glu::Program m_support, m_styleField, m_finish, m_post, m_flat;
 
     StyleParams m_style;
+    WetParams m_wetParams;
+    WetPaint m_wet;
+    bool m_wetReady = false;
+    bool m_outputIsWet = false;
+    uint64_t m_wetFrame = 0;     // video frames seen, for repainting on twos
     GLuint m_styleUbo = 0;
     GLuint m_toothTex = 0, m_finalTex = 0, m_postTmpTex = 0, m_snapTex = 0, m_flatTex = 0;
     GLuint m_finalFbo = 0;

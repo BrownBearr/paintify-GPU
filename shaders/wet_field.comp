@@ -1,0 +1,29 @@
+#version 460 core
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// Wet paint: a paint's ground (WET_BACK, replaces the layer) or a coat laid
+// over finished strokes (WET_TOP, blended ONE / ONE_MINUS_SRC_ALPHA per
+// target, like the prototype's blended full-screen pass).
+#define WET_GOUT
+#include "wet_common.glsl"
+vec2 px = vec2(0);
+#include "wet_paints.glsl"
+
+layout(rgba16f, binding = 0) uniform image2D g0;
+layout(rgba16f, binding = 1) uniform image2D g1;
+layout(rgba8,   binding = 2) uniform image2D g2;
+
+void main() {
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (g.x >= uSize.x || g.y >= uSize.y) return;
+    px = vec2(g) + 0.5;
+    put(medium());
+#ifdef WET_TOP
+    o0 += imageLoad(g0, g) * (1. - o0.a);
+    o1 += imageLoad(g1, g) * (1. - o1.a);
+    o2 += imageLoad(g2, g) * (1. - o2.a);
+#endif
+    imageStore(g0, g, o0);
+    imageStore(g1, g, o1);
+    imageStore(g2, g, clamp(o2, 0., 1.));
+}
