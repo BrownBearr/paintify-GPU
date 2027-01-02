@@ -90,7 +90,13 @@ bool place(ivec2 cell, out uint cellIdx, out ivec2 sp, out uint layer, out uint 
     // Held to the error test, a changed cell is only repainted where the
     // carried paint no longer matches this frame's reference: paint is
     // corrected, not rebuilt.
-    if (c.meanErr <= THRESHOLD && (FIRST_LAYER < 0.5 || uTemporal != 0)) return false;
+    // The exception is a cell holding bare lay-in (FRESH_DIFF: content that
+    // just entered the frame, or paint Fresh paint wiped). It has no paint to
+    // correct, and the lay-in is the coarse reference itself, so the error
+    // test would keep it a blur forever. It gets its coarse strokes as on a
+    // full repaint.
+    bool bare = uTemporal != 0 && c.maxDiff >= FRESH_DIFF;
+    if (c.meanErr <= THRESHOLD && (FIRST_LAYER < 0.5 || (uTemporal != 0 && !bare))) return false;
 
     sp = ivec2(int(c.best & 0xffffu), int(c.best >> 16));
     // Video: anchor each cell's stroke at a fixed, hashed point in the cell

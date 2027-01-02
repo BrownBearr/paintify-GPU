@@ -167,10 +167,13 @@ void main() {
                                     : texelFetch(uPrevSrc, px, 0).rgb;
         vec3 d = abs(texelFetch(uSrc, px, 0).rgb - prev);
         float diff = dot(d, vec3(1.0)) / 3.0 * 255.0;
-        // brushkit: newly exposed content always counts as changed.
+        // brushkit: newly exposed content always counts as changed. It holds
+        // a bare lay-in, not paint, so it is marked FRESH_DIFF (above any real
+        // difference): seeds.comp must give those cells their coarse strokes
+        // even though the lay-in already matches the coarse reference.
         if (styleOn() && uUseFlow != 0) {
             vec2 uvp = prevUV(px);
-            if (any(lessThan(uvp, vec2(0.0))) || any(greaterThan(uvp, vec2(1.0)))) diff = 255.0;
+            if (any(lessThan(uvp, vec2(0.0))) || any(greaterThan(uvp, vec2(1.0)))) diff = FRESH_DIFF;
         }
         // Anti-smear. Warped paint is what makes motion look like spilled
         // paint, so where the subject moves faster than the limit the carried
@@ -185,7 +188,7 @@ void main() {
                 fresh = diff > FRAME_DIFF * mix(4.0, 0.5, uFreshPaint);
             }
             if (fresh) {
-                diff = 255.0;
+                diff = FRESH_DIFF;
                 imageStore(uCanvas, px, vec4(freshLayIn(px), 1.0));
             }
         }

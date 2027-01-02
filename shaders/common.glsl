@@ -60,6 +60,9 @@ layout(std140, binding = 0) uniform Params {
 #define CHUNK_COUNT     sbrP8.z
 #define TEX_USCALE      sbrP8.w
 #define FRAME_DIFF      sbrP9.x
+// Diff value marking a pixel that holds bare lay-in rather than paint (newly
+// exposed by motion, or wiped by Fresh paint). Above any real colour change.
+#define FRESH_DIFF      1000.0
 #define RELAX_AREA_W    sbrP9.y
 #define RELAX_MOVE      sbrP9.z
 #define RELAX_ITER      sbrP9.w
